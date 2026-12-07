@@ -2,12 +2,13 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from docqa.documents.errors import (
-    DocumentError, FileTooLarge, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict,
+    DocumentError, FileTooLarge, IndexNotReady, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict,
 )
 
 HTTP_STATUS = {
     ResourceNotFound: 404,
     UploadConflict: 409,
+    IndexNotReady: 409,
     FileTooLarge: 413,
     UnsupportedFormat: 415,
     InvalidDocument: 422,

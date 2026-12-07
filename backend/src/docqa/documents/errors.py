@@ -13,6 +13,10 @@ class UploadConflict(DocumentError):
     pass
 
 
+class IndexNotReady(DocumentError):
+    pass
+
+
 class FileTooLarge(DocumentError):
     pass
 

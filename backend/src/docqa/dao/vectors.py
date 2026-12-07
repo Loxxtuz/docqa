@@ -1,10 +1,9 @@
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from docqa.dao.models import ChunkEmbedding, DocumentChunk, KnowledgeBase
+from docqa.dao.models import ChunkEmbedding, DocumentChunk
 from docqa.dao.retrieval_scope import scoped_chunks
 from docqa.retrieval.policy import AUTO_HNSW_MIN_CHUNKS, RecallPolicy
 
@@ -13,29 +12,6 @@ class VectorDAO:
     def __init__(self, session: Session, owner: str):
         self.session = session
         self.owner = owner
-
-    def pending(self, base_id: UUID, model_key: str, limit: int, *, lock: bool = False):
-        chunks = DocumentChunk
-        query = (scoped_chunks(base_id, self.owner, chunks.id, chunks.text, chunks.context)
-                 .outerjoin(ChunkEmbedding, ChunkEmbedding.chunk_id == chunks.id)
-                 .where(or_(ChunkEmbedding.chunk_id.is_(None), ChunkEmbedding.model_key != model_key))
-                 .order_by(chunks.id).limit(limit))
-        if lock:
-            query = query.with_for_update(of=chunks)
-        return self.session.execute(query).all()
-
-    def store(self, rows: list[dict]):
-        statement = insert(ChunkEmbedding).values(rows)
-        self.session.execute(statement.on_conflict_do_update(
-            index_elements=[ChunkEmbedding.chunk_id],
-            set_={"embedding": statement.excluded.embedding, "model_key": statement.excluded.model_key},
-        ))
-
-    def lock_base(self, base_id: UUID):
-        statement = (select(KnowledgeBase.id)
-                     .where(KnowledgeBase.id == base_id, KnowledgeBase.owner_id == self.owner)
-                     .with_for_update(key_share=True))
-        self.session.execute(statement).scalar_one()
 
     def nearest(self, base_id: UUID, vector, model_key: str, limit: int,
                 identifiers: tuple[str, ...], policy: RecallPolicy):

@@ -8,6 +8,7 @@ from docqa.api.auth import load_users
 from docqa.api.documents import router as documents_router
 from docqa.api.errors import document_error
 from docqa.api.health import router as health_router
+from docqa.api.indexes import router as indexes_router
 from docqa.api.search import router as search_router
 from docqa.documents.errors import DocumentError
 from docqa.infrastructure.database import engine
@@ -26,6 +27,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="校园私有文档问答平台", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(documents_router)
+app.include_router(indexes_router)
 app.include_router(search_router)
 app.add_exception_handler(DocumentError, document_error)
 

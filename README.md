@@ -63,6 +63,8 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `GET /documents/{id}/text` | 读取 TXT 的原件编码、总行数和指定范围内的正文，支持 `limit`、`offset` |
 | `POST /knowledge-bases/{id}/search` | 检索当前库的片段，支持关键词、向量和混合模式并返回原文位置。[参数与示例](docs/向量与混合检索.md) |
 | `POST /knowledge-bases/{id}/vector-index` | 提前为已有片段补建当前模型版本的向量 |
+| `GET /documents/{id}/index` | 查看单份文档的分片版本、模型版本、带关键词的片段数和已有向量的片段数 |
+| `POST /documents/{id}/reindex` | 为当前文档补建索引。加 `?force=true` 可重新计算该文档的关键词与向量。[设计与调用示例](docs/文档索引设计.md) |
 | `GET /documents/{id}/chunks` | 按原文顺序返回 PDF 或 TXT 片段与来源，支持 `limit`、`offset` |
 | `POST /documents/{id}/parse` | 为 PDF 或 TXT 补解析、升级旧结果或重试失败的解析。当前版本已有成功结果时直接复用 |
 | `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |

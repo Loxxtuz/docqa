@@ -34,8 +34,3 @@ class SearchHit(Chunk):
              response_model_exclude_none=True, summary="按指定模式检索库内片段")
 def search(base_id: UUID, body: SearchRequest, service: Search):
     return service.search(base_id, body.query, body.limit, body.mode)
-
-
-@router.post("/knowledge-bases/{base_id}/vector-index", summary="为当前库补建缺失的向量")
-def prepare_index(base_id: UUID, service: Search) -> dict[str, int]:
-    return {"indexed": service.prepare(base_id)}
