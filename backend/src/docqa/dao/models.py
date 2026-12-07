@@ -69,3 +69,4 @@ class DocumentChunk(Base):
     kind: Mapped[str] = mapped_column(Text)
     text: Mapped[str] = mapped_column(Text)
     sources: Mapped[list[dict]] = mapped_column(JSONB)
+    context: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")

@@ -4,7 +4,7 @@ from sqlalchemy import column, create_engine, exists, func, inspect, select, tab
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
-from docqa.dao.models import Base, Document, DocumentPage
+from docqa.dao.models import Base, Document, DocumentChunk, DocumentPage
 
 # psycopg 从 PG* 环境变量读取连接信息。引擎按需建立连接并复用连接池。
 engine = create_engine(
@@ -29,6 +29,7 @@ def database_ready() -> bool:
                 return False
             connection.execute(select(Document.parser_version, Document.chunk_version).limit(0))
             connection.execute(select(DocumentPage.blocks).limit(0))
+            connection.execute(select(DocumentChunk.context).limit(0))
             return True
     except SQLAlchemyError:
         return False

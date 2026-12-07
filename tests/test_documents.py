@@ -271,6 +271,12 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
             "课程名称\t学分\t学时\n数据结构\t3.5\t56", "课程名称\t学分\t学时\n信息检索\t2.0\t32",
         ])
         self.assertEqual(rows[0]["sources"][0]["row_number"], 2)
+        for row in rows:
+            caption, = row["context"]
+            self.assertEqual((caption["kind"], caption["text"]), ("caption", "培养方案课程表"))
+            loc = caption["source"]
+            block = pages[loc["page_number"] - 1]["blocks"][loc["block_number"] - 1]
+            self.assertEqual(block["text"][loc["char_start"]:loc["char_end"]], caption["text"])
         scan = next(c for c in chunks if "申请期限为15日" in c["text"])
         self.assertEqual({s["page_number"] for s in scan["sources"]}, {4})
         for c in chunks:
@@ -278,6 +284,10 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
                 block = pages[source["page_number"] - 1]["blocks"][source["block_number"] - 1]
                 self.assertEqual(source["bbox"], block["bbox"])
                 self.assertNotIn("role", block)
+            if c["kind"] == "text":
+                pieces = [pages[s["page_number"] - 1]["blocks"][s["block_number"] - 1]["text"]
+                          [s["char_start"]:s["char_end"]] for s in c["sources"]]
+                self.assertEqual("\n".join(pieces), c["text"])
         self.assertEqual((await self.client.get(path + "/chunks?limit=1&offset=1", headers=A)).json(), chunks[1:2])
         self.assertEqual((await self.client.get(path + "/chunks", headers=B)).status_code, 404)
         self.assertEqual((await self.client.get(path + "/chunks")).status_code, 401)
@@ -287,12 +297,14 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
         path = uploaded.headers["location"]
         document_id = uploaded.json()["id"]
         with psycopg.connect() as db:
-            db.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
-            db.execute("UPDATE documents SET chunk_version = NULL WHERE id = %s", (document_id,))
+            db.execute("UPDATE document_chunks SET context = '[]', text = '旧版片段' WHERE document_id = %s",
+                       (document_id,))
+            db.execute("UPDATE documents SET chunk_version = 1 WHERE id = %s", (document_id,))
         with patch("docqa.services.documents.extract_pages", side_effect=AssertionError("重复解析原件")):
             responses = await asyncio.gather(*(self.client.get(path + "/chunks", headers=A) for _ in range(3)))
             original = responses[0].json()
             self.assertTrue(original)
+            self.assertTrue(all(c["context"] and c["text"] != "旧版片段" for c in original))
             self.assertTrue(all(r.status_code == 200 and r.json() == original for r in responses))
             parsed = await self.client.post(path + "/parse", headers=A)
             self.assertEqual(parsed.json()["chunk_version"], CHUNK_VERSION)

@@ -1,0 +1,5 @@
+BEGIN;
+
+ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS context jsonb NOT NULL DEFAULT '[]';
+
+COMMIT;

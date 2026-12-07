@@ -17,6 +17,7 @@ docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/002_pdf_pages.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/003_pdf_layout.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/004_pdf_chunks.sql
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/005_pdf_chunk_context.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
@@ -72,9 +73,9 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 上传[五页版面样例](tests/fixtures/pdf-layouts.pdf)可以分别检查双栏、课程表、图文混排、中文扫描和空白页。每个块的 `kind` 为 `text`、`table` 或 `ocr`，`bbox` 是按显示页左上角计算的相对坐标 `[左, 上, 右, 下]`，取值 0 到 1。表格块提供 `rows`，OCR 块提供模型识别分数 `confidence`。识别为重复页眉或页脚的块带 `role`，仍可用于定位。历史页可先按原有的 `text` 展示。
 
-**PDF 基础分片。** `chunk_version=1` 按阅读顺序合并短文本，每段最多 512 个 Unicode 字符，片段之间无重叠。编号条款、实验和步骤标题另起一段。通常按页断开，遇到上一条款末尾的逗号、冒号或下一页开头的明确续文提示时可跨页。规则表格每个数据行生成一段，并重复第一行作为表头，超长数据行也保留完整。空白页、已标记的页眉页脚和单独的中文页码跳过。
+**PDF 分片。** `chunk_version=2` 按阅读顺序切分正文，每段最多 512 个 Unicode 字符，优先保留完整句子。编号章节、条款、实验和步骤另起一段。规则表格每个数据行独立成段，保留首行表头和完整数据行。已识别的表题随每行返回。明确的续文和版面连续的未完句可以跨相邻页，空白页断开上下文。[开源实现、分片规则与样例对照](docs/PDF分片优化记录.md)
 
-片段包含 `id`、文档内从 1 开始的 `chunk_number`、正文和 `sources`。每处来源记录物理页码，可用时还包含从 1 开始的块序号和块的相对矩形。表格另记数据行在原表中的行号，表头为第 1 行。访问旧 PDF 的片段列表时，会使用已保存的页文本补算一次。只有页文本的旧数据可定位到页。可用五页样例核对第一至第四条各占一段，课程表的数据行与表头同在一段，扫描通知的来源指向第 4 页。
+`GET /documents/{id}/chunks` 按文档内的 `chunk_number` 返回片段。以样例中的数据结构一行为例，`text` 含课程名、3.5 学分和 56 学时，`context` 给出表题及其来源，`sources` 指向数据行。每处来源包含从 1 开始的物理页码，有版面数据时还有块号和相对矩形。文本来源的 `char_start`、`char_end` 是块内从 0 开始、左闭右开的 Unicode 字符区间。只有页正文的历史记录使用整页内的区间。表格的 `row_number` 从 1 开始，表头占第 1 行。首次访问旧版分片时，服务用已保存的页面在一个事务内重建，分片 ID 会重新生成。
 
 知识库和文件接口经应用内的路由网关处理。`@authenticated` 在读取表单前校验令牌，将用户 ID 存入请求级 `ContextVar`，请求结束后复位。每个用户只能访问自己的知识库和文件。令牌缺失或无效返回 401，文档不存在或属于其他用户均返回 404。令牌由本机文件管理，编辑后重启 API 生效。
 
