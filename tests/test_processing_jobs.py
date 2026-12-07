@@ -49,10 +49,11 @@ class ProcessingJobTests(APITestCase):
         new = await self.finish_job(job["id"])
         self.assertEqual((new["revision"], new["status"]), (2, "succeeded"))
         for mode in ("keyword", "vector", "hybrid"):
-            found, = (await self.client.post(search, headers=A, json={"query": "scanned notes", "mode": mode})).json()
+            body = {"query": "scanned notes", "mode": mode, "document_ids": [doc["id"]]}
+            found, = (await self.client.post(search, headers=A, json=body)).raise_for_status().json()
             self.assertEqual(found["revision"], 2)
             self.assertNotEqual(found["chunk_id"], hit["chunk_id"])
-        citation = path + "/citations/" + hit["chunk_id"]
+        citation = hit["citation_url"]
         saved = (await self.client.get(citation, headers=A)).raise_for_status().json()
         self.assertEqual((saved["text"], saved["sources"], saved["revision"]), (hit["text"], hit["sources"], 1))
         self.assertEqual((await self.client.get(path + "/pages?revision=1", headers=A)).json(), old_page)
@@ -89,9 +90,9 @@ class ProcessingJobTests(APITestCase):
         accepted = (await self.client.post(path + "/reindex", headers=A)).json()
         hydrate = SearchDAO.hydrate
 
-        def publish_then_read(dao, base_id, candidates):
+        def publish_then_read(dao, scope, candidates):
             self.assertTrue(run_one(UUID(accepted["id"])))
-            return hydrate(dao, base_id, candidates)
+            return hydrate(dao, scope, candidates)
 
         with patch.object(SearchDAO, "hydrate", publish_then_read):
             hits = await self.client.post(f"/knowledge-bases/{self.base}/search", headers=A, json={"query": "教务处"})

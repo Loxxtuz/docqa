@@ -11,6 +11,7 @@ from docqa.dao.indexes import IndexDAO
 from docqa.documents.errors import IndexNotReady, ResourceNotFound, UnsupportedFormat
 from docqa.retrieval.embeddings import BATCH_SIZE, MODEL_KEY, local_encoder
 from docqa.retrieval.index_inputs import IndexInput
+from docqa.retrieval.scope import DocumentScope
 from docqa.services.document_chunks import CHUNK_VERSIONS, ensure_chunks
 
 
@@ -70,28 +71,28 @@ class IndexService:
             self.indexes.lock_base(document.knowledge_base_id)
         ensure_chunks(self.documents, document, force=force)
         count = self.status(document_id).chunk_count if on_batch else 0
-        written = self._write_missing(document.knowledge_base_id, document_id, reuse=not force,
-                                      on_batch=on_batch, total=count)
+        scope = DocumentScope(document.knowledge_base_id, (document_id,))
+        written = self._write_missing(scope, reuse=not force, on_batch=on_batch, total=count)
         return IndexBuildResult(index=self.status(document_id), vectors_written=written)
 
-    def prepare_base(self, base_id: UUID) -> int:
-        if self.documents.get_base(base_id) is None:
+    def prepare(self, scope: DocumentScope) -> int:
+        if self.documents.get_base(scope.base_id) is None:
             raise ResourceNotFound("知识库不存在")
-        if not self.indexes.has_pending(base_id, MODEL_KEY):
+        if not self.indexes.has_pending(scope, MODEL_KEY):
             return 0
-        self.indexes.lock_base(base_id)
-        written = self._write_missing(base_id)
+        self.indexes.lock_base(scope.base_id)
+        written = self._write_missing(scope)
         # 游标只看打开时的快照。整库构建期间新提交的片段在下一轮处理。
-        while self.indexes.has_pending(base_id, MODEL_KEY):
-            written += self._write_missing(base_id)
+        while self.indexes.has_pending(scope, MODEL_KEY):
+            written += self._write_missing(scope)
         return written
 
-    def _write_missing(self, base_id: UUID, document_id: UUID | None = None, *,
+    def _write_missing(self, scope: DocumentScope, *,
                        reuse: bool = True, on_batch: Callable[[int, int], None] | None = None, total: int = 0) -> int:
         written = 0
-        for batch in self.indexes.pending_batches(base_id, MODEL_KEY, BATCH_SIZE, document_id):
+        for batch in self.indexes.pending_batches(scope, MODEL_KEY, BATCH_SIZE):
             inputs = [IndexInput.from_chunk(row.id, row.text, row.context) for row in batch]
-            self._store_batch(base_id, inputs, reuse)
+            self._store_batch(scope.base_id, inputs, reuse)
             written += len(batch)
             if on_batch:
                 on_batch(written, total)

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from docqa.dao.models import ChunkEmbedding, Document, DocumentChunk, KnowledgeBase
 from docqa.dao.retrieval_scope import scoped_chunks
+from docqa.retrieval.scope import DocumentScope
 
 
 class IndexDAO:
@@ -15,20 +16,18 @@ class IndexDAO:
         self.session = session
         self.owner = owner
 
-    def _pending(self, base_id: UUID, model_key: str, *columns):
+    def _pending(self, scope: DocumentScope, model_key: str, *columns):
         chunks = DocumentChunk
-        return (scoped_chunks(base_id, self.owner, *columns)
+        return (scoped_chunks(scope, self.owner, *columns)
                 .outerjoin(ChunkEmbedding, ChunkEmbedding.chunk_id == chunks.id)
                 .where(or_(ChunkEmbedding.chunk_id.is_(None), ChunkEmbedding.model_key != model_key)))
 
-    def has_pending(self, base_id: UUID, model_key: str) -> bool:
-        return self.session.scalar(select(self._pending(base_id, model_key, DocumentChunk.id).exists()))
+    def has_pending(self, scope: DocumentScope, model_key: str) -> bool:
+        return self.session.scalar(select(self._pending(scope, model_key, DocumentChunk.id).exists()))
 
-    def pending_batches(self, base_id: UUID, model_key: str, size: int, document_id: UUID | None):
+    def pending_batches(self, scope: DocumentScope, model_key: str, size: int):
         chunks = DocumentChunk
-        query = self._pending(base_id, model_key, chunks.id, chunks.text, chunks.context)
-        if document_id is not None:
-            query = query.where(chunks.document_id == document_id)
+        query = self._pending(scope, model_key, chunks.id, chunks.text, chunks.context)
         query = query.order_by(chunks.id).with_for_update(of=chunks).execution_options(yield_per=size)
         with self.session.execute(query) as result:
             yield from result.partitions(size)
@@ -37,7 +36,7 @@ class IndexDAO:
         vectors = ChunkEmbedding
         requested = values(column("digest", LargeBinary), name="requested").data([(digest,) for digest in digests])
         # 同一段模板可能出现很多次，每个摘要只取当前库的一条记录。
-        match = (scoped_chunks(base_id, self.owner, vectors.embedding)
+        match = (scoped_chunks(DocumentScope(base_id), self.owner, vectors.embedding)
                  .join(vectors, vectors.chunk_id == DocumentChunk.id)
                  .where(vectors.model_key == model_key, vectors.input_digest == requested.c.digest)
                  .order_by(vectors.chunk_id).limit(1).correlate(requested).lateral())

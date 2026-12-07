@@ -69,7 +69,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `GET /documents/{id}`、`GET /documents/{id}/download` | 查看元数据，或按当前文件名下载原始字节 |
 | `GET /documents/{id}/pages` | 按物理页码升序返回正文和带坐标的 `blocks`，支持 `limit`、`offset` |
 | `GET /documents/{id}/text` | 读取 TXT 的原件编码、总行数和指定范围内的正文，支持 `limit`、`offset` |
-| `POST /knowledge-bases/{id}/search` | 检索当前库的片段，支持关键词、向量和混合模式并返回原文位置。[参数与示例](docs/向量与混合检索.md) |
+| `POST /knowledge-bases/{id}/search` | 对整个库或选定文档做关键词、向量或混合检索，返回片段、排名和原文引用地址。[参数与示例](docs/向量与混合检索.md#从提问到引用) |
 | `POST /knowledge-bases/{id}/vector-index` | 提前为已有片段补建当前模型版本的向量 |
 | `GET /documents/{id}/index` | 查看单份文档的分片版本、模型版本、带关键词的片段数和已有向量的片段数 |
 | `POST /documents/{id}/reindex` | 提交后台重建任务，返回 HTTP 202 和任务编号。`?force=false` 仅补建缺失或过期的索引。[设计与调用示例](docs/文档索引设计.md) |

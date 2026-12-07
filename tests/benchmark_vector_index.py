@@ -11,6 +11,7 @@ from docqa.dao.models import ChunkEmbedding, Document, DocumentChunk, KnowledgeB
 from docqa.dao.vectors import VectorDAO
 from docqa.infrastructure.database import sessions
 from docqa.retrieval.policy import RecallPolicy
+from docqa.retrieval.scope import DocumentScope
 
 
 def benchmark():
@@ -40,6 +41,7 @@ def benchmark():
         print("HNSW bytes", session.scalar(select(func.pg_relation_size("chunk_embeddings_cosine_hnsw"))))
         dao = VectorDAO(session, "bench")
         for base, questions in zip(bases, queries, strict=True):
+            scope = DocumentScope(base.id)
             truth = []
             for strategy in ("exact", "hnsw", "auto"):
                 policy = RecallPolicy(-1, strategy)
@@ -51,7 +53,7 @@ def benchmark():
                         statements.append((statement, params))
                 event.listen(conn, "before_cursor_execute", capture)
                 try:
-                    dao.nearest(base.id, questions[0], "bench", 5, (), policy)
+                    dao.nearest(scope, questions[0], "bench", 5, (), policy)
                 finally:
                     event.remove(conn, "before_cursor_execute", capture)
                 plans = [conn.exec_driver_sql("EXPLAIN " + sql, params).all() for sql, params in statements]
@@ -59,7 +61,7 @@ def benchmark():
                 times, overlap = [], []
                 for i, q in enumerate(questions):
                     start = perf_counter()
-                    rows = dao.nearest(base.id, q, "bench", 5, (), policy)
+                    rows = dao.nearest(scope, q, "bench", 5, (), policy)
                     times.append(1000 * (perf_counter() - start))
                     ids = {r["chunk_id"] for r in rows}
                     assert len(ids) == 5
