@@ -11,6 +11,7 @@ from docqa.api.health import router as health_router
 from docqa.api.search import router as search_router
 from docqa.documents.errors import DocumentError
 from docqa.infrastructure.database import engine
+from docqa.retrieval.embeddings import EmbeddingUnavailable
 
 
 @asynccontextmanager
@@ -33,3 +34,8 @@ app.add_exception_handler(DocumentError, document_error)
 @app.exception_handler(PoolTimeout)
 async def database_unavailable(request: Request, exc: Exception):
     return JSONResponse(status_code=503, content={"detail": "数据库暂不可用"})
+
+
+@app.exception_handler(EmbeddingUnavailable)
+async def embedding_unavailable(request: Request, exc: EmbeddingUnavailable):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})

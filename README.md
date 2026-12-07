@@ -20,6 +20,8 @@ docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/005_pdf_chunk_context.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/006_document_texts.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/007_pdf_keyword_search.sql
+backend/.venv/bin/python scripts/setup_embedding_model.py
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/008_chunk_embeddings.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
@@ -33,6 +35,8 @@ curl -fsS http://127.0.0.1:8000/health/ready
 ```
 
 `/health/live` 返回 `{"status":"ok"}` 表示 API 可达。`/health/ready` 检查数据库连接、pgvector 和业务表，环境就绪时返回 `{"status":"ready"}`，未就绪时返回 HTTP 503。结束开发时，在 API 终端按 Ctrl+C，再执行 `docker compose stop db`。
+
+向量与混合检索的使用方式、模型文件和评测命令见[向量与混合检索](docs/向量与混合检索.md)。
 
 ## 文档上传与访问
 

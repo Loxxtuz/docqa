@@ -30,14 +30,14 @@ class APITestCase(unittest.IsolatedAsyncioTestCase):
         cls.addClassCleanup(admin.close)
         admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         cls.addClassCleanup(admin.execute, sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
-        admin.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+        admin.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
         for migration in sorted((ROOT / "backend/migrations").glob("*.sql")):
             admin.execute(migration.read_text())
         temp = TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         tokens = Path(temp.name) / "users.json"
         tokens.write_text(json.dumps({"a": "test-token-a", "b": "test-token-b"}))
-        settings = patch.dict(os.environ, PGOPTIONS=f"-c search_path={schema}", DOCQA_TOKEN_FILE=str(tokens))
+        settings = patch.dict(os.environ, PGOPTIONS=f"-c search_path={schema},public", DOCQA_TOKEN_FILE=str(tokens))
         settings.start()
         cls.addClassCleanup(settings.stop)
 

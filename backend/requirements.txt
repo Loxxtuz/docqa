@@ -8,6 +8,8 @@ python-multipart==0.0.34
 olefile==0.47
 PyMuPDF==1.28.2
 rapidocr-onnxruntime==1.4.4
+pgvector==0.4.2
+tokenizers==0.21.4
 
 # 固定上述组件在开发环境中使用的间接依赖
 annotated-doc==0.0.7
@@ -34,3 +36,11 @@ PyYAML==6.0.4
 shapely==2.2.0
 six==1.17.0
 tqdm==4.70.1
+charset-normalizer==3.5.3
+filelock==4.3.3
+fsspec==2026.9.0
+hf-xet==1.8.0
+huggingface-hub==0.36.2
+requests==2.34.2
+urllib3==2.8.0
+certifi==2026.11.20

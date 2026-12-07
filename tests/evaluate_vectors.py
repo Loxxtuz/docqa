@@ -1,0 +1,54 @@
+"""在临时知识库上传三份 PDF，输出每道题的名次与分数。"""
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+from time import perf_counter
+
+import httpx
+
+from api_case import A, APITestCase, ROOT
+from docqa.main import app
+
+
+async def evaluate(split, limit):
+    cases = json.loads((Path(__file__).with_name("vector_queries.json")).read_text())
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://eval", headers=A
+    ) as client:
+        base = (await client.post("/knowledge-bases", json={"name": "PDF 检索对照"})).raise_for_status().json()["id"]
+        for name in ("pdf-layouts.pdf", "lab-manual.pdf", "image-only.pdf"):
+            result = await client.post(f"/knowledge-bases/{base}/documents", files={
+                "file": (name, (ROOT / "tests/fixtures" / name).read_bytes())})
+            assert result.raise_for_status().json()["parse_status"] == "parsed"
+        start = perf_counter()
+        built = (await client.post(f"/knowledge-bases/{base}/vector-index")).raise_for_status().json()
+        print("index", built, round((perf_counter() - start) * 1000), "ms")
+        for mode in ("keyword", "vector", "hybrid"):
+            ranks, negatives = [], []
+            for query, filename, page, quote in cases[split]:
+                hits = (await client.post(f"/knowledge-bases/{base}/search", json={
+                    "mode": mode, "query": query, "limit": limit})).raise_for_status().json()
+                rank = next((i for i, h in enumerate(hits, 1) if h["filename"] == filename and quote in h["text"]
+                             and any(s.get("page_number") == page for s in h["sources"])), 0)
+                if filename:
+                    ranks.append(rank)
+                else:
+                    negatives.append(not hits)
+                print(mode, query, "rank", rank, [(h["chunk_number"], round(h["score"], 3)) for h in hits])
+            print("SUMMARY", split, mode, "top1", ranks.count(1), "hit", sum(bool(r) for r in ranks),
+                  "/", len(ranks), "empty", sum(negatives), "/", len(negatives),
+                  "MRR", round(sum(1/r for r in ranks if r)/len(ranks), 3))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
+    parser.add_argument("--limit", type=int, choices=range(1, 51), default=3)
+    args = parser.parse_args()
+    try:
+        APITestCase.setUpClass()
+        asyncio.run(evaluate(args.split, args.limit))
+    finally:
+        APITestCase.doClassCleanups()

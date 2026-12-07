@@ -1,0 +1,26 @@
+{
+  "dev": [
+    ["数据结构 学分", "pdf-layouts.pdf", 2, "数据结构\t3.5\t56"],
+    ["信息检索这门课一共上几小时", "pdf-layouts.pdf", 2, "信息检索\t2.0\t32"],
+    ["老师同意晚交，最迟哪天交上去", "lab-manual.pdf", 2, "下周一补交"],
+    ["实验材料应该送到哪个楼", "pdf-layouts.pdf", 3, "教学楼"],
+    ["申请要在几天内办完", "pdf-layouts.pdf", 4, "申请期限为15日"],
+    ["实验报告正常情况要在周几以前交", "lab-manual.pdf", 1, "周五前提交"],
+    ["英文扫描页里的实验笔记", "image-only.pdf", 1, "Scanned lab notes"],
+    ["CS-999 学分", null, null, null],
+    ["请问实验二在哪里提交？", null, null, null],
+    ["附近哪里能修自行车", null, null, null]
+  ],
+  "holdout": [
+    ["培养方案中数据结构安排多少学时", "pdf-layouts.pdf", 2, "数据结构\t3.5\t56"],
+    ["信息检索对应几个学分", "pdf-layouts.pdf", 2, "信息检索\t2.0\t32"],
+    ["获得延迟许可的同学什么时候交作业", "lab-manual.pdf", 2, "下周一补交"],
+    ["实验报告交到哪个地方", "pdf-layouts.pdf", 3, "教学楼"],
+    ["扫描通知里的办理时限", "pdf-layouts.pdf", 4, "申请期限为15日"],
+    ["实验一的常规提交要求", "lab-manual.pdf", 1, "周五前提交"],
+    ["scanned lab notes", "image-only.pdf", 1, "Scanned lab notes"],
+    ["CS-1010 课程表", null, null, null],
+    ["实验三 报告提交日期", null, null, null],
+    ["海王星的卫星叫什么", null, null, null]
+  ]
+}
