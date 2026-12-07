@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from docqa.api.auth import AuthenticatedRoute, bearer
 from docqa.api.dependencies import Search
-from docqa.documents.chunking import PdfChunk
+from docqa.documents.chunking import Chunk
 
 router = APIRouter(route_class=AuthenticatedRoute, dependencies=[Security(bearer)], tags=["知识库检索"])
 
@@ -17,7 +17,7 @@ class SearchRequest(BaseModel):
     limit: int = Field(default=5, ge=1, le=50)
 
 
-class SearchHit(PdfChunk):
+class SearchHit(Chunk):
     chunk_id: UUID
     document_id: UUID
     filename: str

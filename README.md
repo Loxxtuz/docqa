@@ -2,7 +2,7 @@
 
 本项目面向课程资料、实验手册和校内政策文件。师生可以选择课程或项目后提问，根据答案中的引用回到原文核对。
 
-当前可以通过 FastAPI 创建私有知识库、上传和管理文档。TXT 上传后可以按行查看正文。PDF 上传时会提取原生文字和图片中的文字，按物理页码保存正文与表格，并生成带来源位置的片段。[PDF 解析优化记录](docs/PDF解析优化记录.md) · [后端实施 TODO](docs/后端实施TODO.md)
+当前可以通过 FastAPI 创建私有知识库、上传和管理文档。TXT 与 PDF 上传后会自动分片，可按关键词查找。TXT 片段能定位到原文行，PDF 片段能定位到原页的文字或表格。[PDF 解析优化记录](docs/PDF解析优化记录.md) · [后端实施 TODO](docs/后端实施TODO.md)
 
 ## 启动本地开发环境
 
@@ -60,8 +60,8 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `GET /documents/{id}`、`GET /documents/{id}/download` | 查看元数据，或按当前文件名下载原始字节 |
 | `GET /documents/{id}/pages` | 按物理页码升序返回正文和带坐标的 `blocks`，支持 `limit`、`offset` |
 | `GET /documents/{id}/text` | 读取 TXT 的原件编码、总行数和指定范围内的正文，支持 `limit`、`offset` |
-| `POST /knowledge-bases/{id}/search` | 在当前库按关键词检索 PDF，返回有原文位置的片段。[参数与示例](docs/PDF关键词检索.md) |
-| `GET /documents/{id}/chunks` | 按原文顺序返回 PDF 片段与来源，支持 `limit`、`offset` |
+| `POST /knowledge-bases/{id}/search` | 在当前库按关键词检索 PDF 和 TXT，返回有原文位置的片段。[参数与示例](docs/PDF关键词检索.md) |
+| `GET /documents/{id}/chunks` | 按原文顺序返回 PDF 或 TXT 片段与来源，支持 `limit`、`offset` |
 | `POST /documents/{id}/parse` | 为 PDF 或 TXT 补解析、升级旧结果或重试失败的解析。当前版本已有成功结果时直接复用 |
 | `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |
 | `DELETE /documents/{id}` | 删除原件与元数据，成功返回 204 |
@@ -75,6 +75,10 @@ curl -fsS http://127.0.0.1:8000/health/ready
 **读取 TXT。** 第 2 版解析器移除文件开头的 BOM，将 CRLF、CR、NEL（U+0085）、行分隔符（U+2028）和段分隔符（U+2029）统一为 LF，保留空行、缩进、换页符和行尾空格。含有正文的 TXT 状态为 `parsed`，纯空白或只有 BOM 的 TXT 为 `no_text`。历史 TXT 可用 `POST /documents/{id}/parse` 生成正文或更新行号。
 
 例如，`GET /documents/{id}/text?offset=1&limit=1` 读取第 2 行。返回的 `encoding` 是解析采用的编码，`line_count` 是总行数。每项 `lines` 包含从 1 开始的 `line_number`、原行文字 `text` 和规范化正文中的字符范围 `[start_offset, end_offset)`。偏移从 0 开始，按 Unicode 字符计数，不含行尾换行符。文件末尾的单个换行符结束当前行。
+
+**TXT 分片。** 第 2 版按行首明确标出的章节、条款、实验、步骤或成对问答划分正文。长条款和长答案的后续片段在 `context` 中保留标题或原问题及其行号，可按标题和正文中的关键词一起查找。普通文本每片最多 512 个 Unicode 字符，超长时优先在窗口后半段的段落、换行或标点处断开。片段正文无重叠。[开源做法、识别规则与样例对照](docs/TXT分片优化记录.md)
+
+每个 TXT 片段的 `sources[0]` 保存起止行号 `start_line`、`end_line`，以及规范化正文中的字符范围 `[start_offset, end_offset)`。例如，来源为第 3 至 4 行时，用 `GET /documents/{id}/text?offset=2&limit=2` 即可查看对应两行。已解析的历史 TXT 首次读取片段或调用补解析接口时，会从已保存的正文重建分片和关键词索引，生成新的片段 ID。再次读取时复用这些 ID。重新指定编码使正文变化后，片段和索引随正文一起更新。
 
 上传 [两页中文实验手册](tests/fixtures/lab-manual.pdf) 后，可从响应读取 `id`、`parse_status` 和 `page_count`。对这份样例请求 `GET /documents/{id}/pages?offset=1&limit=1` 会返回物理第 2 页，正文包含延期说明。只有文档所有者可读取页面或发起解析，删除文档时一并删除页文本。下表为 PDF 的解析状态。
 

@@ -1,4 +1,4 @@
-"""按 PDF 的章节、句子和表格行分片，每项上下文都可回到原文。"""
+"""为 PDF 和 TXT 生成带原文位置的片段。"""
 
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator
@@ -9,8 +9,10 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from docqa.documents.parsers.pdf import ParsedPage
+from docqa.documents.text_sections import text_sections
 
 CHUNK_VERSION = 2
+TEXT_CHUNK_VERSION = 2
 MAX_TEXT_CHARS = 512
 NUMBER = r"[〇零一二三四五六七八九十百千万两0-9]+"
 SECTION = re.compile(rf"^(?:第\s*{NUMBER}\s*(?P<unit>[章条节步])|(?P<label>实验|步骤)\s*{NUMBER})")
@@ -23,6 +25,7 @@ TABLE_CAPTION = re.compile(
     r"[^。！？；;!?]{1,50}(?:课程|学分|安排|统计|评分|对照|汇总)表)"
 )
 SENTENCE_END = re.compile(r"[。！？!?；;]+|\.(?=\s|$)")
+BLANK_LINE = re.compile(r"\n[^\S\n]*\n")
 
 
 class ChunkSource(BaseModel):
@@ -34,16 +37,23 @@ class ChunkSource(BaseModel):
     char_end: int | None = None
 
 
+class TextChunkSource(BaseModel):
+    start_line: int
+    end_line: int
+    start_offset: int
+    end_offset: int
+
+
 class ChunkContext(BaseModel):
     kind: Literal["heading", "caption"]
     text: str
-    source: ChunkSource
+    source: ChunkSource | TextChunkSource
 
 
-class PdfChunk(BaseModel):
+class Chunk(BaseModel):
     kind: Literal["text", "table"]
     text: str
-    sources: list[ChunkSource]
+    sources: list[ChunkSource | TextChunkSource]
     context: list[ChunkContext] = Field(default_factory=list)
 
 
@@ -84,25 +94,40 @@ def excerpt(entry: Entry, start: int, end: int) -> ChunkSource:
     return entry.source.model_copy(update={"char_start": offset + start, "char_end": offset + end})
 
 
-def chunk_ranges(text: str) -> Iterator[tuple[int, int]]:
-    start = 0
-    while start < len(text):
-        end = min(start + MAX_TEXT_CHARS, len(text))
-        if end < len(text):
-            # 只在窗口后半段找断点，保留较完整的句子，也避免产生大量极短片段。
-            middle = (start + end) // 2
-            last_stop = None
-            for match in SENTENCE_END.finditer(text, middle, end + 1):
-                if match.end() <= end:
-                    last_stop = match.end()
-            if last_stop is None:
-                for separators in ("\n", "，、,", " \t"):
-                    boundary = max(text.rfind(ch, middle, end) for ch in separators)
-                    if boundary >= 0:
-                        last_stop = boundary + 1
-                        break
-            if last_stop is not None:
-                end = last_stop
+def chunk_boundary(text: str, start: int, end: int, prefer_lines: bool) -> int:
+    middle = (start + end) // 2
+    if prefer_lines:
+        # 短标题后的换行可能离片首只有几个字，优先在后半段寻找有正文的断点。
+        last_paragraph = None
+        for br in BLANK_LINE.finditer(text, middle, end):
+            last_paragraph = br.end()
+        if last_paragraph is not None:
+            return last_paragraph
+        newline = text.rfind("\n", middle, end)
+        if newline >= 0:
+            return newline + 1
+    # 在窗口后半段选择句末，避免把长行切成大量极短片段。
+    last_stop = None
+    for match in SENTENCE_END.finditer(text, middle, end + 1):
+        if match.end() <= end:
+            last_stop = match.end()
+    if last_stop is not None:
+        return last_stop
+    for separators in ("\n", "，、,", " \t"):
+        boundary = max(text.rfind(ch, middle, end) for ch in separators)
+        if boundary >= 0:
+            return boundary + 1
+    return end
+
+
+def chunk_ranges(text: str, start: int = 0, stop: int | None = None, *,
+                 prefer_lines: bool = False) -> Iterator[tuple[int, int]]:
+    if stop is None:
+        stop = len(text)
+    while start < stop:
+        end = min(start + MAX_TEXT_CHARS, stop)
+        if end < stop:
+            end = chunk_boundary(text, start, end, prefer_lines)
         while start < end and text[start].isspace():
             start += 1
         last = end
@@ -113,7 +138,28 @@ def chunk_ranges(text: str) -> Iterator[tuple[int, int]]:
         start = end
 
 
-def split_passage(lines: list[Entry], context: list[ChunkContext]) -> Iterator[PdfChunk]:
+def split_text(text: str) -> Iterator[Chunk]:
+    """偏移相对于预览使用的规范化正文，每片取原文的一个连续区间。"""
+    previous_end = 0
+    line = 1
+    for left, right, headings in text_sections(text, MAX_TEXT_CHARS):
+        while left < right and text[left].isspace():
+            left += 1
+        while right > left and text[right - 1].isspace():
+            right -= 1
+        context = [ChunkContext(
+            kind="heading", text=text[h.start:h.end],
+            source=TextChunkSource(start_line=h.line, end_line=h.line, start_offset=h.start, end_offset=h.end),
+        ) for h in headings]
+        for start, end in chunk_ranges(text, left, right, prefer_lines=True):
+            first_line = line + text.count("\n", previous_end, start)
+            line = first_line + text.count("\n", start, end)
+            source = TextChunkSource(start_line=first_line, end_line=line, start_offset=start, end_offset=end)
+            yield Chunk(kind="text", text=text[start:end], sources=[source], context=context)
+            previous_end = end
+
+
+def split_passage(lines: list[Entry], context: list[ChunkContext]) -> Iterator[Chunk]:
     if not lines:
         return
     text = "\n".join(line.text for line in lines)
@@ -133,7 +179,7 @@ def split_passage(lines: list[Entry], context: list[ChunkContext]) -> Iterator[P
             if left < right:
                 sources.append(excerpt(line, left, right))
             index += 1
-        yield PdfChunk(kind="text", text=text[start:end], sources=sources, context=context)
+        yield Chunk(kind="text", text=text[start:end], sources=sources, context=context)
 
 
 def section_heading(entry: Entry) -> tuple[int, ChunkContext] | None:
@@ -159,16 +205,16 @@ def continues_on_page(previous: Entry, first: Entry) -> bool:
                 and not re.search(r"[。！？.!?；;]$", previous.text))
 
 
-def table_rows(entry: Entry, context: list[ChunkContext]) -> Iterator[PdfChunk]:
+def table_rows(entry: Entry, context: list[ChunkContext]) -> Iterator[Chunk]:
     assert entry.rows
     header = "\t".join(entry.rows[0])
     for number, row in enumerate(entry.rows[1:], 2):
         if any(cell.strip() for cell in row):
             source = entry.source.model_copy(update={"row_number": number})
-            yield PdfChunk(kind="table", text=header + "\n" + "\t".join(row), sources=[source], context=context)
+            yield Chunk(kind="table", text=header + "\n" + "\t".join(row), sources=[source], context=context)
 
 
-def split_pdf(pages: Iterable[tuple[int, ParsedPage]]) -> Iterator[PdfChunk]:
+def split_pdf(pages: Iterable[tuple[int, ParsedPage]]) -> Iterator[Chunk]:
     headings: dict[int, ChunkContext] = {}
     passage: list[Entry] = []
     previous_page = None

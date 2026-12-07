@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Iterator, Sequence
+from itertools import islice
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, delete, select
@@ -6,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, undefer
 
 from docqa.dao.models import Document, DocumentChunk, DocumentPage, DocumentText, KnowledgeBase
-from docqa.documents.chunking import PdfChunk
+from docqa.documents.chunking import Chunk
 from docqa.documents.parsers.pdf import ParsedPage
 from docqa.documents.parsers.text import ParsedText
 
@@ -114,12 +115,12 @@ class DocumentDAO:
         for page in self.session.scalars(query):
             yield page.page_number, ParsedPage.model_validate(page, from_attributes=True)
 
-    def replace_chunks(self, document: Document, chunks: Iterable[PdfChunk]) -> None:
+    def replace_chunks(self, document: Document, chunks: Iterable[Chunk]) -> None:
         self.session.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document.id))
-        rows = [{"document_id": document.id, "chunk_number": i, **chunk.model_dump(exclude_none=True)}
-                for i, chunk in enumerate(chunks, 1)]
-        if rows:
-            self.session.execute(insert(DocumentChunk), rows)
+        rows = ({"document_id": document.id, "chunk_number": i, **chunk.model_dump(exclude_none=True)}
+                for i, chunk in enumerate(chunks, 1))
+        while batch := list(islice(rows, 500)):
+            self.session.execute(insert(DocumentChunk), batch)
 
     def list_chunks(self, document: Document, limit: int, offset: int) -> Sequence[DocumentChunk]:
         query = (select(DocumentChunk).where(DocumentChunk.document_id == document.id)

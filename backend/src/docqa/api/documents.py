@@ -10,7 +10,7 @@ from pydantic import BaseModel, StringConstraints
 
 from docqa.api.auth import authenticated, bearer
 from docqa.api.dependencies import Documents
-from docqa.documents.chunking import PdfChunk
+from docqa.documents.chunking import Chunk
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, suffix
 from docqa.documents.parsers.pdf import PageBlock
 from docqa.documents.parsers.text import TextPreview
@@ -80,7 +80,7 @@ class DocumentPage(BaseModel):
     blocks: list[PageBlock]
 
 
-class DocumentChunk(PdfChunk):
+class DocumentChunk(Chunk):
     id: UUID
     document_id: UUID
     chunk_number: int
@@ -152,7 +152,7 @@ def list_pages(document_id: UUID, service: Documents, limit: Limit = 50, offset:
 
 
 @router.get("/documents/{document_id}/chunks", response_model=list[DocumentChunk],
-            response_model_exclude_none=True, summary="按原文顺序读取 PDF 片段")
+            response_model_exclude_none=True, summary="按原文顺序读取 PDF 或 TXT 片段")
 def list_chunks(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
     return service.list_chunks(document_id, limit, offset)
 

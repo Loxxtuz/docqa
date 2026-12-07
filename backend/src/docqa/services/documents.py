@@ -5,13 +5,15 @@ from uuid import UUID
 
 from docqa.dao.documents import DocumentDAO
 from docqa.dao.models import Document, DocumentChunk, DocumentPage, KnowledgeBase
-from docqa.documents.chunking import CHUNK_VERSION, split_pdf
+from docqa.documents.chunking import CHUNK_VERSION, TEXT_CHUNK_VERSION, split_pdf, split_text
 from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, checked_name, suffix, validate_content
 from docqa.documents.parsers.pdf import PARSER_VERSION, PdfParseError, extract_pages
 from docqa.documents.parsers.text import (
     TEXT_PARSER_VERSION, ParsedText, TextPreview, canonical_encoding, parse_text, read_lines,
 )
+
+CHUNK_VERSIONS = {MEDIA_TYPES[".pdf"]: CHUNK_VERSION, MEDIA_TYPES[".txt"]: TEXT_CHUNK_VERSION}
 
 
 class DocumentService:
@@ -91,10 +93,17 @@ class DocumentService:
         document.parse_error = None
 
     def _save_text(self, document: Document, parsed: ParsedText) -> None:
+        previous = self.dao.get_text(document) if document.chunk_version == TEXT_CHUNK_VERSION else None
+        if previous is None or previous.text != parsed.text:
+            self._replace_text_chunks(document, parsed.text)
         self.dao.save_text(document, parsed)
         document.parse_status = "parsed" if parsed.text and not parsed.text.isspace() else "no_text"
         document.parser_version = TEXT_PARSER_VERSION
         document.parse_error = None
+
+    def _replace_text_chunks(self, document: Document, text: str) -> None:
+        self.dao.replace_chunks(document, split_text(text))
+        document.chunk_version = TEXT_CHUNK_VERSION
 
     def text_preview(self, document_id: UUID, limit: int, offset: int) -> TextPreview:
         document = self.get_document(document_id)
@@ -115,6 +124,7 @@ class DocumentService:
             requested = encoding
             if requested is None and previous_success:
                 if document.parser_version == TEXT_PARSER_VERSION:
+                    self._backfill_chunks(document)
                     return document
                 # 升级换行规则时沿用原先成功读取正文的编码。
                 requested = self.dao.text_encoding(document)
@@ -142,16 +152,24 @@ class DocumentService:
         return document
 
     def _backfill_chunks(self, document: Document) -> None:
-        # 调用方持有文档行锁。其他请求可能已经完成了旧页的分片。
-        if document.chunk_version != CHUNK_VERSION and document.parse_status in ("parsed", "no_text"):
+        # 调用方持有文档行锁，先确认其他请求是否已补齐片段。
+        if document.chunk_version == CHUNK_VERSIONS[document.media_type] or document.parse_status not in ("parsed", "no_text"):
+            return
+        if document.media_type == MEDIA_TYPES[".txt"]:
+            stored = self.dao.get_text(document)
+            if stored is None:
+                raise ResourceNotFound("尚无 TXT 正文可供分片")
+            self._replace_text_chunks(document, stored.text)
+        else:
             self.dao.replace_chunks(document, split_pdf(self.dao.parsed_pages(document)))
             document.chunk_version = CHUNK_VERSION
 
     def list_chunks(self, document_id: UUID, limit: int, offset: int) -> Sequence[DocumentChunk]:
         document = self.get_document(document_id)
-        if document.media_type != MEDIA_TYPES[".pdf"]:
-            raise UnsupportedFormat("当前仅支持查询 PDF 片段")
-        if document.chunk_version != CHUNK_VERSION and document.parse_status in ("parsed", "no_text"):
+        version = CHUNK_VERSIONS.get(document.media_type)
+        if version is None:
+            raise UnsupportedFormat("当前支持查询 PDF 和 TXT 片段")
+        if document.chunk_version != version and document.parse_status in ("parsed", "no_text"):
             document = self.dao.get_document(document_id, for_update=True)
             if document is None:
                 raise ResourceNotFound("文档不存在")
