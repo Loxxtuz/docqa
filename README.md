@@ -13,7 +13,7 @@ python3.11 -m venv backend/.venv
 backend/.venv/bin/python -m pip install -r backend/requirements.txt
 python3.11 scripts/init_env.py
 docker compose up -d --wait db
-backend/.venv/bin/python -m uvicorn campus_qa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
+backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
 初始化脚本从 `.env.example` 生成本地 `.env` 和随机数据库密码，重复运行会保留原配置。数据库默认使用本机端口 `55432`，文件保存在 `data/postgres/`。端口冲突时可调整 `.env` 中的 `PGPORT` 并重启数据库和 API。保留已有数据库时也应保留对应的密码。
@@ -32,12 +32,12 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | 路径 | 用途 |
 | --- | --- |
 | `frontend/src/` | 文档管理、问答、引用预览和运行统计页面 |
-| `backend/src/campus_qa/main.py`、`api/` | FastAPI 入口与 HTTP 路由，现有接口为存活和就绪检查 |
-| `backend/src/campus_qa/infrastructure/` | 数据库连接检查等外部服务访问 |
-| `backend/src/campus_qa/documents/` | 预留文档上传、文档库管理与处理状态，`parsers/` 负责按格式提取内容和位置 |
-| `backend/src/campus_qa/workers/` | 预留后台任务执行入口，供后续解析与建索引使用 |
-| `backend/src/campus_qa/retrieval/` | 预留索引构建、关键词检索、向量检索和结果合并 |
-| `backend/src/campus_qa/chat/`、`statistics/` | 预留会话、引用与运行统计 |
+| `backend/src/docqa/main.py`、`api/` | FastAPI 入口与 HTTP 路由，现有接口为存活和就绪检查 |
+| `backend/src/docqa/infrastructure/` | 数据库连接检查等外部服务访问 |
+| `backend/src/docqa/documents/` | 预留文档上传、文档库管理与处理状态，`parsers/` 负责按格式提取内容和位置 |
+| `backend/src/docqa/workers/` | 预留后台任务执行入口，供后续解析与建索引使用 |
+| `backend/src/docqa/retrieval/` | 预留索引构建、关键词检索、向量检索和结果合并 |
+| `backend/src/docqa/chat/`、`statistics/` | 预留会话、引用与运行统计 |
 | `backend/requirements.txt` | 运行依赖及本次验证的版本 |
 | `compose.yaml`、`scripts/` | 本地数据库配置与环境初始化 |
 | `tests/` | 功能测试和可公开的测试样例 |

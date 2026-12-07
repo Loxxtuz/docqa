@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException
 
-from campus_qa.infrastructure.database import database_ready
+from docqa.infrastructure.database import database_ready
 
 router = APIRouter(prefix="/health", tags=["环境检查"])
 
