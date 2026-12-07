@@ -2,7 +2,7 @@
 
 本项目面向课程资料、实验手册和校内政策文件。师生可以选择课程或项目后提问，根据答案中的引用回到原文核对。
 
-当前可以通过 FastAPI 创建私有知识库、上传和管理文档。PDF 上传时会提取原生文字和图片中的文字，按物理页码保存正文与表格，并生成带来源位置的片段。[PDF 解析优化记录](docs/PDF解析优化记录.md) · [后端实施 TODO](docs/后端实施TODO.md)
+当前可以通过 FastAPI 创建私有知识库、上传和管理文档。TXT 上传后可以按行查看正文。PDF 上传时会提取原生文字和图片中的文字，按物理页码保存正文与表格，并生成带来源位置的片段。[PDF 解析优化记录](docs/PDF解析优化记录.md) · [后端实施 TODO](docs/后端实施TODO.md)
 
 ## 启动本地开发环境
 
@@ -18,6 +18,7 @@ docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/003_pdf_layout.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/004_pdf_chunks.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/005_pdf_chunk_context.sql
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/006_document_texts.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/007_pdf_keyword_search.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
@@ -44,7 +45,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | PowerPoint | `.ppt`、`.pptx` |
 | 纯文本、Markdown | `.txt`、`.md` |
 
-单文件上限 **20 MiB**。扩展名忽略大小写。上传时检查 PDF 文件头、Office 容器结构或文本编码。文本接受 UTF-8、GB18030，以及带 BOM 的 UTF-16 和 UTF-32。原件字节和元数据保存在同一 PostgreSQL 事务中，同名文件取得独立编号。
+单文件上限 **20 MiB**。扩展名忽略大小写。上传时检查 PDF 文件头、Office 容器结构或文本编码。文本默认接受 UTF-8、GB18030，以及带 BOM 的 UTF-16 和 UTF-32。原件字节和元数据保存在同一 PostgreSQL 事务中，同名文件取得独立编号。
 
 | 方法与路径 | 用途 |
 | --- | --- |
@@ -54,15 +55,24 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `GET /knowledge-bases/{id}/documents` | 分页列出文件，支持 `limit` 和 `offset` |
 | `GET /documents/{id}`、`GET /documents/{id}/download` | 查看元数据，或按当前文件名下载原始字节 |
 | `GET /documents/{id}/pages` | 按物理页码升序返回正文和带坐标的 `blocks`，支持 `limit`、`offset` |
+| `GET /documents/{id}/text` | 读取 TXT 的原件编码、总行数和指定范围内的正文，支持 `limit`、`offset` |
 | `POST /knowledge-bases/{id}/search` | 在当前库按关键词检索 PDF，返回有原文位置的片段。[参数与示例](docs/PDF关键词检索.md) |
 | `GET /documents/{id}/chunks` | 按原文顺序返回 PDF 片段与来源，支持 `limit`、`offset` |
-| `POST /documents/{id}/parse` | 为旧 PDF 补解析、升级旧结果或重试失败的解析。当前版本已有成功结果时直接复用 |
+| `POST /documents/{id}/parse` | 为 PDF 或 TXT 补解析、升级旧结果或重试失败的解析。当前版本已有成功结果时直接复用 |
 | `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |
 | `DELETE /documents/{id}` | 删除原件与元数据，成功返回 204 |
 
 首次上传返回 201。前端可在一次上传尝试中生成 `Idempotency-Key`，重试时复用。在同一库内，文件名和内容一致时返回 200 和已有编号，相同键对应不同文件则返回 409。格式不符返回 415，过大返回 413，空文件返回 422。
 
-上传 [两页中文实验手册](tests/fixtures/lab-manual.pdf) 后，可从响应读取 `id`、`parse_status` 和 `page_count`。对这份样例请求 `GET /documents/{id}/pages?offset=1&limit=1` 会返回物理第 2 页，正文包含延期说明。只有文档所有者可读取页面或发起解析，删除文档时一并删除页文本。
+**导入 TXT。** 上传已有编码声明的文本时，可在 multipart 的文件部分发送 `Content-Type: text/plain; charset=big5`，或在上传地址添加 `?encoding=big5`。查询参数优先。支持 UTF-8、UTF-16/32、GB18030、GBK、GB2312、Big5 和 CP950。无 BOM 的 UTF-16/32 需要明确字节序，例如 `utf-16-le`。未声明编码时，先识别 BOM，再依次尝试 UTF-8 和 GB18030。原件下载保留上传时的字节。
+
+**纠正编码。** 如果旧通知中的 `課程` 显示为 `揭祘`，可用 `POST /documents/{id}/parse?encoding=big5` 从原件重新解码。指定编码与 BOM 冲突或正文无法解码时返回 HTTP 415，已有正文仍可读取。不带参数调用解析接口，可以升级旧结果，升级时沿用先前成功解析的编码。上传重试沿用原有规则，同一知识库内，相同请求编号、原文件名和内容返回已有文档；修改解码方式使用解析接口。
+
+**读取 TXT。** 第 2 版解析器移除文件开头的 BOM，将 CRLF、CR、NEL（U+0085）、行分隔符（U+2028）和段分隔符（U+2029）统一为 LF，保留空行、缩进、换页符和行尾空格。含有正文的 TXT 状态为 `parsed`，纯空白或只有 BOM 的 TXT 为 `no_text`。历史 TXT 可用 `POST /documents/{id}/parse` 生成正文或更新行号。
+
+例如，`GET /documents/{id}/text?offset=1&limit=1` 读取第 2 行。返回的 `encoding` 是解析采用的编码，`line_count` 是总行数。每项 `lines` 包含从 1 开始的 `line_number`、原行文字 `text` 和规范化正文中的字符范围 `[start_offset, end_offset)`。偏移从 0 开始，按 Unicode 字符计数，不含行尾换行符。文件末尾的单个换行符结束当前行。
+
+上传 [两页中文实验手册](tests/fixtures/lab-manual.pdf) 后，可从响应读取 `id`、`parse_status` 和 `page_count`。对这份样例请求 `GET /documents/{id}/pages?offset=1&limit=1` 会返回物理第 2 页，正文包含延期说明。只有文档所有者可读取页面或发起解析，删除文档时一并删除页文本。下表为 PDF 的解析状态。
 
 | `parse_status` | 含义 |
 | --- | --- |

@@ -1,4 +1,5 @@
 from datetime import datetime
+from email.message import Message
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
@@ -10,8 +11,9 @@ from pydantic import BaseModel, StringConstraints
 from docqa.api.auth import authenticated, bearer
 from docqa.api.dependencies import Documents
 from docqa.documents.chunking import PdfChunk
-from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES
+from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, suffix
 from docqa.documents.parsers.pdf import PageBlock
+from docqa.documents.parsers.text import TextPreview
 
 
 class LimitedRequest(Request):
@@ -39,6 +41,7 @@ class DocumentRoute(APIRoute):
 router = APIRouter(route_class=DocumentRoute, dependencies=[Security(bearer)], tags=["文档管理"])
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
+TextEncoding = Annotated[str | None, Query(min_length=1, max_length=64, description="TXT 原件编码，例如 big5、gb18030、utf-16-le")]
 
 
 class BaseName(BaseModel):
@@ -107,8 +110,15 @@ def upload(
     service: Documents,
     file: Annotated[UploadFile, File(description="PDF、Word、PowerPoint、TXT 或 Markdown，最大 20 MiB")],
     idempotency_key: Annotated[str | None, Header(min_length=1, max_length=128)] = None,
+    encoding: TextEncoding = None,
 ):
-    document, created = service.upload(base_id, file.filename or "", file.file, file.size, idempotency_key)
+    name = file.filename or ""
+    if encoding is None and suffix(name.strip()) == ".txt" and file.content_type:
+        part = Message()
+        part["Content-Type"] = file.content_type
+        if part.get_content_type() == "text/plain":
+            encoding = part.get_content_charset()
+    document, created = service.upload(base_id, name, file.file, file.size, idempotency_key, encoding)
     if not created:
         response.status_code = 200
     response.headers["Location"] = f"/documents/{document.id}"
@@ -125,9 +135,14 @@ def document(document_id: UUID, service: Documents):
     return service.get_document(document_id)
 
 
-@router.post("/documents/{document_id}/parse", response_model=Document, summary="解析已上传的 PDF")
-def parse_pdf(document_id: UUID, service: Documents):
-    return service.parse_pdf(document_id)
+@router.post("/documents/{document_id}/parse", name="parse_pdf", response_model=Document, summary="解析已上传的 PDF 或 TXT")
+def parse_document(document_id: UUID, service: Documents, encoding: TextEncoding = None):
+    return service.parse_document(document_id, encoding)
+
+
+@router.get("/documents/{document_id}/text", response_model=TextPreview, summary="按行读取 TXT 正文")
+def text_preview(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
+    return service.text_preview(document_id, limit, offset)
 
 
 @router.get("/documents/{document_id}/pages", response_model=list[DocumentPage],

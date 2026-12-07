@@ -9,6 +9,9 @@ from docqa.documents.chunking import CHUNK_VERSION, split_pdf
 from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, checked_name, suffix, validate_content
 from docqa.documents.parsers.pdf import PARSER_VERSION, PdfParseError, extract_pages
+from docqa.documents.parsers.text import (
+    TEXT_PARSER_VERSION, ParsedText, TextPreview, canonical_encoding, parse_text, read_lines,
+)
 
 
 class DocumentService:
@@ -28,23 +31,32 @@ class DocumentService:
         return base
 
     def upload(self, base_id: UUID, filename: str, stream: BinaryIO,
-               size: int | None, key: str | None) -> tuple[Document, bool]:
+               size: int | None, key: str | None, encoding: str | None = None) -> tuple[Document, bool]:
         name = checked_name(filename)
+        extension = suffix(name)
+        if encoding is not None:
+            if extension != ".txt":
+                raise UnsupportedFormat("仅 TXT 支持指定编码")
+            encoding = canonical_encoding(encoding)
         if size is not None and size > MAX_FILE_BYTES:
             raise FileTooLarge("文件超过 20 MiB")
         content = stream.read(MAX_FILE_BYTES + 1)
         if len(content) > MAX_FILE_BYTES:
             raise FileTooLarge("文件超过 20 MiB")
-        validate_content(name, content)
         digest = sha256(content).hexdigest()
-
         base = self._require_base(base_id)
-        document = self.dao.insert_document(base, name, MEDIA_TYPES[suffix(name)], content, digest, key)
-        if document is not None:
-            if document.media_type == MEDIA_TYPES[".pdf"]:
-                self._parse_pdf(document, content)
-            return document, True
-        existing = self.dao.find_upload(base, key) if key is not None else None
+        existing = self.dao.find_upload(base, key) if key is not None and extension == ".txt" else None
+        if existing is None:
+            parsed_text = validate_content(name, content, encoding)
+            document = self.dao.insert_document(base, name, MEDIA_TYPES[extension], content, digest, key)
+            if document is not None:
+                if document.media_type == MEDIA_TYPES[".pdf"]:
+                    self._parse_pdf(document, content)
+                elif parsed_text is not None:
+                    self._save_text(document, parsed_text)
+                return document, True
+            # 并发请求可能在本次校验期间已保存了原件。
+            existing = self.dao.find_upload(base, key) if key is not None else None
         if existing is None or existing.original_name != name or existing.sha256 != digest:
             raise UploadConflict("上传请求编号已被使用，请核对原始请求")
         return existing, False
@@ -78,12 +90,50 @@ class DocumentService:
         document.page_count = len(pages)
         document.parse_error = None
 
-    def parse_pdf(self, document_id: UUID) -> Document:
+    def _save_text(self, document: Document, parsed: ParsedText) -> None:
+        self.dao.save_text(document, parsed)
+        document.parse_status = "parsed" if parsed.text and not parsed.text.isspace() else "no_text"
+        document.parser_version = TEXT_PARSER_VERSION
+        document.parse_error = None
+
+    def text_preview(self, document_id: UUID, limit: int, offset: int) -> TextPreview:
+        document = self.get_document(document_id)
+        if document.media_type != MEDIA_TYPES[".txt"]:
+            raise UnsupportedFormat("当前仅支持按行读取 TXT")
+        stored = self.dao.get_text(document)
+        if stored is None:
+            raise ResourceNotFound("尚无 TXT 解析结果，请先调用解析接口")
+        lines = read_lines(stored.text, offset, limit) if offset < stored.line_count else []
+        return TextPreview(encoding=stored.encoding, line_count=stored.line_count, lines=lines)
+
+    def parse_document(self, document_id: UUID, encoding: str | None = None) -> Document:
         document = self.dao.get_document(document_id, for_update=True)
         if document is None:
             raise ResourceNotFound("文档不存在")
+        if document.media_type == MEDIA_TYPES[".txt"]:
+            previous_success = document.parse_status in ("parsed", "no_text")
+            requested = encoding
+            if requested is None and previous_success:
+                if document.parser_version == TEXT_PARSER_VERSION:
+                    return document
+                # 升级换行规则时沿用原先成功读取正文的编码。
+                requested = self.dao.text_encoding(document)
+            original = self.get_document(document_id, download=True)
+            try:
+                parsed = parse_text(original.content, requested)
+            except UnsupportedFormat as exc:
+                if encoding is not None:
+                    raise
+                if not previous_success:
+                    document.parse_status = "failed"
+                document.parse_error = str(exc)
+                return document
+            self._save_text(document, parsed)
+            return document
+        if encoding is not None:
+            raise UnsupportedFormat("仅 TXT 支持指定编码")
         if document.media_type != MEDIA_TYPES[".pdf"]:
-            raise UnsupportedFormat("当前仅支持解析 PDF")
+            raise UnsupportedFormat("当前支持解析 PDF 和 TXT")
         if document.parser_version != PARSER_VERSION or document.parse_status in ("not_parsed", "failed"):
             original = self.get_document(document_id, download=True)
             self._parse_pdf(document, original.content)

@@ -45,6 +45,16 @@ class Document(Base):
     chunk_version: Mapped[int | None]
 
 
+class DocumentText(Base):
+    __tablename__ = "document_texts"
+    __table_args__ = (CheckConstraint("line_count >= 0"),)
+
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    encoding: Mapped[str] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text)
+    line_count: Mapped[int]
+
+
 class DocumentPage(Base):
     __tablename__ = "document_pages"
     __table_args__ = (CheckConstraint("page_number > 0"),)

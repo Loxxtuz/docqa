@@ -1,6 +1,5 @@
 """上传白名单与轻量格式检查。"""
 
-import codecs
 from io import BytesIO
 from pathlib import PurePosixPath
 from struct import error as StructError
@@ -10,6 +9,7 @@ from zipfile import BadZipFile, ZipFile
 import olefile
 
 from docqa.documents.errors import InvalidDocument, UnsupportedFormat
+from docqa.documents.parsers.text import ParsedText, parse_text
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MEDIA_TYPES = {
@@ -38,23 +38,8 @@ def suffix(name: str) -> str:
     return PurePosixPath(name).suffix.lower()
 
 
-def is_text(content: bytes) -> bool:
-    if content.startswith((codecs.BOM_UTF32_BE, codecs.BOM_UTF32_LE)):
-        encodings = ("utf-32",)
-    elif content.startswith((codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE)):
-        encodings = ("utf-16",)
-    else:
-        encodings = ("utf-8-sig", "gb18030")
-    for encoding in encodings:
-        try:
-            text = content.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-        return all(ord(char) >= 32 or char in "\t\r\n\f" for char in text)
-    return False
-
-
-def validate_content(name: str, content: bytes) -> None:
+def validate_content(name: str, content: bytes, encoding: str | None = None) -> ParsedText | None:
+    """校验上传内容，TXT 同时返回解析结果，供入库时复用。"""
     if not content:
         raise InvalidDocument("不能上传空文件")
     ext = suffix(name)
@@ -75,6 +60,8 @@ def validate_content(name: str, content: bytes) -> None:
         except (OSError, ValueError, StructError):
             valid = False
     else:
-        valid = is_text(content)
+        parsed = parse_text(content, encoding)
+        return parsed if ext == ".txt" else None
     if not valid:
         raise UnsupportedFormat("文件内容与扩展名不符或格式无法识别")
+    return None

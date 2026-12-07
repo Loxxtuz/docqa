@@ -5,9 +5,10 @@ from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, undefer
 
-from docqa.dao.models import Document, DocumentChunk, DocumentPage, KnowledgeBase
+from docqa.dao.models import Document, DocumentChunk, DocumentPage, DocumentText, KnowledgeBase
 from docqa.documents.chunking import PdfChunk
 from docqa.documents.parsers.pdf import ParsedPage
+from docqa.documents.parsers.text import ParsedText
 
 
 class DocumentDAO:
@@ -79,6 +80,19 @@ class DocumentDAO:
     def delete_document(self, document_id: UUID) -> bool:
         statement = delete(Document).where(self._owned_document(document_id)).returning(Document.id)
         return self.session.scalar(statement) is not None
+
+    def save_text(self, document: Document, parsed: ParsedText) -> None:
+        values = {"encoding": parsed.encoding, "text": parsed.text, "line_count": parsed.line_count}
+        statement = insert(DocumentText).values(document_id=document.id, **values)
+        self.session.execute(statement.on_conflict_do_update(
+            index_elements=[DocumentText.document_id], set_={name: statement.excluded[name] for name in values},
+        ))
+
+    def text_encoding(self, document: Document) -> str | None:
+        return self.session.scalar(select(DocumentText.encoding).where(DocumentText.document_id == document.id))
+
+    def get_text(self, document: Document) -> DocumentText | None:
+        return self.session.get(DocumentText, document.id)
 
     def replace_pages(self, document: Document, pages: list[ParsedPage]) -> None:
         self.session.execute(delete(DocumentPage).where(DocumentPage.document_id == document.id))

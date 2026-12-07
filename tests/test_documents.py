@@ -1,6 +1,7 @@
 """通过 ASGI 接口和独立的 PostgreSQL schema 验证文档生命周期。"""
 
 import asyncio
+import codecs
 from hashlib import sha256
 from io import BytesIO
 from unittest.mock import patch
@@ -50,7 +51,130 @@ class DocumentAPITests(APITestCase):
         path = f"/documents/{document_id}"
         self.assertEqual((await self.client.get(path, headers=A)).json()["filename"], "notes.txt")
         self.assertEqual((await self.client.get(path + "/download", headers=A)).content, content)
+        self.assertEqual((await self.client.get(path + "/text", headers=A)).status_code, 404)
+        parsed = await self.client.post(path + "/parse", headers=A)
+        self.assertEqual(parsed.json()["parse_status"], "parsed")
+        preview = (await self.client.get(path + "/text", headers=A)).json()
+        self.assertEqual(preview["lines"][0]["text"], "course notes")
+        with patch("docqa.services.documents.parse_text", side_effect=AssertionError("重复解析原件")):
+            self.assertEqual((await self.client.post(path + "/parse", headers=A)).json(), parsed.json())
         self.assertEqual((await self.client.get("/health/ready")).status_code, 200)
+
+    async def test_txt_upload_encodings_and_line_positions(self):
+        source = "首行\r\n\r\n第😀行\t \r末行\n"
+        for encoding, bom in (("utf-8", b""), ("utf-8", codecs.BOM_UTF8), ("gb18030", b""),
+                              ("utf-16-le", codecs.BOM_UTF16_LE), ("utf-16-be", codecs.BOM_UTF16_BE),
+                              ("utf-32-le", codecs.BOM_UTF32_LE), ("utf-32-be", codecs.BOM_UTF32_BE)):
+            with self.subTest(encoding=encoding, bom=bom):
+                content = bom + source.encode(encoding)
+                response = await self.upload("通知.TXT", content)
+                self.assertEqual(response.status_code, 201, response.text)
+                path = response.headers["location"]
+                self.assertEqual(response.json()["parse_status"], "parsed")
+                self.assertIsNone(response.json()["page_count"])
+                preview = await self.client.get(path + "/text?offset=1&limit=2", headers=A)
+                self.assertEqual(preview.json(), {
+                    "encoding": encoding, "line_count": 4, "lines": [
+                        {"line_number": 2, "start_offset": 3, "end_offset": 3, "text": ""},
+                        {"line_number": 3, "start_offset": 4, "end_offset": 9, "text": "第😀行\t "},
+                    ],
+                })
+                self.assertEqual((await self.client.get(path + "/text?offset=4", headers=A)).json()["lines"], [])
+                self.assertEqual((await self.client.get(path + "/download", headers=A)).content, content)
+
+    async def test_txt_blank_content_access_and_deletion(self):
+        for data, expected_count in ((b"\r\n\t \r", 2), (codecs.BOM_UTF8, 0)):
+            response = await self.upload("空白.txt", data)
+            self.assertEqual(response.json()["parse_status"], "no_text")
+            path = response.headers["location"]
+            preview = (await self.client.get(path + "/text", headers=A)).json()
+            self.assertEqual(preview["line_count"], expected_count)
+            for method, endpoint in (("GET", "/text"), ("POST", "/parse")):
+                self.assertEqual((await self.client.request(method, path + endpoint)).status_code, 401)
+                self.assertEqual((await self.client.request(method, path + endpoint, headers=B)).status_code, 404)
+            self.assertEqual((await self.client.delete(path, headers=A)).status_code, 204)
+            self.assertEqual((await self.client.get(path + "/text", headers=A)).status_code, 404)
+            with psycopg.connect() as db:
+                count = db.execute("SELECT count(*) FROM document_texts WHERE document_id = %s", (response.json()["id"],))
+                self.assertEqual(count.fetchone()[0], 0)
+
+    async def test_txt_declared_encoding_and_repair(self):
+        # 这四个字节按 Big5 和 GB18030 都可解码，正文却不同。
+        content = "課程".encode("big5")
+        upload = await self.client.post(self.files, headers=A, files={
+            "file": ("教務.txt", content, 'text/plain; charset="Big5"'),
+        })
+        self.assertEqual(upload.status_code, 201, upload.text)
+        path = upload.headers["location"]
+
+        async def preview():
+            response = await self.client.get(path + "/text", headers=A)
+            self.assertEqual(response.status_code, 200)
+            data = response.json()
+            return data["encoding"], data["lines"][0]["text"]
+
+        self.assertEqual(await preview(), ("big5", "課程"))
+        default = await self.upload("另一份.txt", content)
+        path = default.headers["location"]
+        self.assertEqual(await preview(), ("gb18030", "揭祘"))
+        repair = await self.client.post(path + "/parse?encoding=big5", headers=A)
+        self.assertEqual(repair.status_code, 200)
+        self.assertEqual(repair.json()["id"], default.json()["id"])
+        self.assertEqual(await preview(), ("big5", "課程"))
+        bad = await self.client.post(path + "/parse?encoding=utf-8", headers=A)
+        self.assertEqual(bad.status_code, 415)
+        self.assertIn("字节偏移为 0", bad.json()["detail"])
+        self.assertEqual(await preview(), ("big5", "課程"))
+        self.assertEqual((await self.client.get(path + "/download", headers=A)).content, content)
+        self.assertEqual((await self.client.post(path + "/parse?encoding=gbk", headers=B)).status_code, 404)
+        with patch("docqa.services.documents.parse_text", side_effect=AssertionError("重复执行解码")):
+            self.assertEqual((await self.client.post(path + "/parse", headers=A)).status_code, 200)
+
+    async def test_txt_bomless_import_bom_conflicts_and_retries(self):
+        content = "中午".encode("utf-16-le")
+        files = {"file": ("时间.TXT", content, "text/plain; charset=utf-8")}
+        headers = {**A, "Idempotency-Key": "txt-encoding"}
+        first = await self.client.post(self.files, params={"encoding": "UTF_16LE"}, headers=headers, files=files)
+        self.assertEqual(first.status_code, 201, first.text)
+        path = first.headers["location"]
+        data = (await self.client.get(path + "/text", headers=A)).json()
+        self.assertEqual((data["encoding"], data["lines"][0]["text"]), ("utf-16-le", "中午"))
+        with patch("docqa.documents.formats.parse_text", side_effect=AssertionError("重复解码上传内容")):
+            retry = await self.client.post(self.files, params={"encoding": "utf-16-le"}, headers=headers, files=files)
+            self.assertEqual(retry.status_code, 200)
+            self.assertEqual(retry.json(), first.json())
+        for raw, encoding, reason in (
+            (codecs.BOM_UTF8 + b"ok", "big5", "BOM 不一致"),
+            (content, "utf-16", "缺少 BOM"),
+            (codecs.BOM_UTF16_BE + b"\x00", "utf-16", "字节偏移为 2"),
+            (b"abc", "unknown", "不支持"),
+            (b"a\x00b", "utf-8", "U+0000"),
+        ):
+            with self.subTest(encoding=encoding, reason=reason):
+                result = await self.client.post(self.files, params={"encoding": encoding}, headers=A,
+                                                files={"file": ("测试.txt", raw)})
+                self.assertEqual(result.status_code, 415)
+                self.assertIn(reason, result.json()["detail"])
+        self.assertEqual(len((await self.client.get(self.files, headers=A)).json()), 1)
+
+    async def test_txt_unicode_newlines_and_version_upgrade(self):
+        original = "甲\r\n乙\u0085\u2028😀\t \u2029末\ufeff行\f。"
+        raw = codecs.BOM_UTF8 + original.encode()
+        uploaded = await self.upload("各行.txt", raw)
+        path = uploaded.headers["location"]
+        with psycopg.connect() as db:
+            db.execute("UPDATE documents SET parser_version = 1 WHERE id = %s", (uploaded.json()["id"],))
+            db.execute("UPDATE document_texts SET text = %s, line_count = 2 WHERE document_id = %s",
+                       (original.replace("\r\n", "\n"), uploaded.json()["id"]))
+        results = await asyncio.gather(*(self.client.post(path + "/parse", headers=A) for _ in range(2)))
+        self.assertTrue(all(r.status_code == 200 and r.json()["parser_version"] == 2 for r in results))
+        data = (await self.client.get(path + "/text", headers=A)).json()
+        self.assertEqual(data["line_count"], 5)
+        normalized = "甲\n乙\n\n😀\t \n末\ufeff行\f。"
+        for line, expected in zip(data["lines"], normalized.split("\n"), strict=True):
+            self.assertEqual(line["text"], expected)
+            self.assertEqual(normalized[line["start_offset"]:line["end_offset"]], expected)
+        self.assertEqual((await self.client.get(path + "/download", headers=A)).content, raw)
 
     async def test_failed_commit_rolls_back_before_response(self):
         name = "应当回滚的知识库"
@@ -162,10 +286,10 @@ class DocumentAPITests(APITestCase):
             path = upload.headers["location"]
             self.assertEqual((await self.client.get(path + "/pages", headers=A)).json(), [])
             self.assertEqual((await self.client.get(path + "/download", headers=A)).content, data)
-        txt = await self.upload("说明.txt", b"notes")
-        self.assertEqual(txt.json()["parse_status"], "not_parsed")
-        self.assertEqual((await self.client.get(txt.headers["location"] + "/chunks", headers=A)).status_code, 415)
-        self.assertEqual((await self.client.post(txt.headers["location"] + "/parse", headers=A)).status_code, 415)
+        markdown = await self.upload("说明.md", b"notes")
+        self.assertEqual(markdown.json()["parse_status"], "not_parsed")
+        self.assertEqual((await self.client.get(markdown.headers["location"] + "/chunks", headers=A)).status_code, 415)
+        self.assertEqual((await self.client.post(markdown.headers["location"] + "/parse", headers=A)).status_code, 415)
 
     async def test_parse_existing_pdf_and_retry_after_page_failure(self):
         data = (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes()
@@ -353,6 +477,7 @@ class DocumentAPITests(APITestCase):
             ("image.png", b"pic", 415), ("empty.md", b"", 422), ("fake.pdf", b"text", 415),
             ("bad.doc", b"not an office file", 415), ("wrong.doc", (fixtures / "sample.ppt").read_bytes(), 415),
             ("wrong.docx", office_package("ppt/presentation.xml"), 415), ("binary.txt", b"\x00\x01", 415),
+            ("empty.txt", b"", 422), ("broken.txt", codecs.BOM_UTF16_LE + b"a", 415),
             ("large.txt", b"a" * (20 * 1024 * 1024 + 1), 413),
         ):
             result = await self.upload(name, data)
