@@ -18,6 +18,7 @@ docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/003_pdf_layout.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/004_pdf_chunks.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/005_pdf_chunk_context.sql
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/007_pdf_keyword_search.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
@@ -53,6 +54,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `GET /knowledge-bases/{id}/documents` | 分页列出文件，支持 `limit` 和 `offset` |
 | `GET /documents/{id}`、`GET /documents/{id}/download` | 查看元数据，或按当前文件名下载原始字节 |
 | `GET /documents/{id}/pages` | 按物理页码升序返回正文和带坐标的 `blocks`，支持 `limit`、`offset` |
+| `POST /knowledge-bases/{id}/search` | 在当前库按关键词检索 PDF，返回有原文位置的片段。[参数与示例](docs/PDF关键词检索.md) |
 | `GET /documents/{id}/chunks` | 按原文顺序返回 PDF 片段与来源，支持 `limit`、`offset` |
 | `POST /documents/{id}/parse` | 为旧 PDF 补解析、升级旧结果或重试失败的解析。当前版本已有成功结果时直接复用 |
 | `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |

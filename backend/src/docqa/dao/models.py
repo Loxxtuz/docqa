@@ -1,8 +1,8 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Text, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Text, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -70,3 +70,7 @@ class DocumentChunk(Base):
     text: Mapped[str] = mapped_column(Text)
     sources: Mapped[list[dict]] = mapped_column(JSONB)
     context: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
+
+    keyword_terms: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), Computed("docqa_chunk_terms(text, context)", persisted=True), deferred=True,
+    )

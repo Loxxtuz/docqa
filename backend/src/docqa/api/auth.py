@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 from fastapi import HTTPException, Request, Response
+from fastapi.routing import APIRoute
 from fastapi.security import HTTPBearer
 
 bearer = HTTPBearer(scheme_name="LocalBearer", description="本地开发用户令牌", auto_error=False)
@@ -57,3 +58,8 @@ def authenticated(handler: Handler) -> Handler:
             _user.reset(previous)
 
     return guarded
+
+
+class AuthenticatedRoute(APIRoute):
+    def get_route_handler(self):
+        return authenticated(super().get_route_handler())

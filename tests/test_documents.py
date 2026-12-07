@@ -414,3 +414,53 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
         chunked = await self.client.post(self.files, headers=headers, content=multipart_stream())
         self.assertEqual(chunked.status_code, 413)
         self.assertEqual((await self.client.get(self.files, headers=A)).json(), [])
+
+    async def test_keyword_search_pdf_lifecycle(self):
+        search_url = f"/knowledge-bases/{self.base}/search"
+
+        async def search(query, limit=5):
+            response = await self.client.post(search_url, headers=A, json={"query": query, "limit": limit})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        pdf = (ROOT / "tests/fixtures/pdf-layouts.pdf").read_bytes()
+        other = (await self.client.post("/knowledge-bases", headers=A, json={"name": "另一门课"})).json()["id"]
+        await self.client.post(f"/knowledge-bases/{other}/documents", headers=A, files={"file": ("同名.pdf", pdf)})
+        uploaded = await self.upload("同名.pdf", pdf)
+        path = uploaded.headers["location"]
+        hits = await search("数据结构 学分")
+        self.assertEqual(len(hits), 1)
+        hit = hits[0]
+        self.assertEqual((hit["document_id"], hit["filename"]), (uploaded.json()["id"], "同名.pdf"))
+        self.assertIn("数据结构\t3.5\t56", hit["text"])
+        self.assertEqual((hit["sources"][0]["page_number"], hit["sources"][0]["row_number"]), (2, 2))
+        self.assertEqual(hit["context"][-1]["text"], "培养方案课程表")
+        self.assertEqual(len(await search("培养方案课程表")), 2)
+        self.assertEqual(len(await search("学分", 1)), 1)
+        self.assertEqual(await search("天文学望远镜"), [])
+        self.assertEqual(await search("？！"), [])
+        body = {"query": "学分"}
+        self.assertEqual((await self.client.post(search_url, headers=B, json=body)).status_code, 404)
+        self.assertEqual((await self.client.post(search_url, json=body)).status_code, 401)
+        self.assertEqual((await self.client.post(search_url, headers=A, json={"query": " "})).status_code, 422)
+        await self.client.patch(path, headers=A, json={"filename": "新名称.pdf"})
+        self.assertEqual((await search("数据结构"))[0]["filename"], "新名称.pdf")
+        await self.client.delete(path, headers=A)
+        self.assertEqual(await search("数据结构"), [])
+
+    async def test_keyword_search_manual_and_historical_chunks(self):
+        url = f"/knowledge-bases/{self.base}/search"
+        doc = (await self.upload("手册.pdf", (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes())).json()
+        hits = (await self.client.post(url, headers=A, json={"query": "实验一 延期"})).json()
+        self.assertIn("下周一补交", hits[0]["text"])
+        self.assertEqual(hits[0]["sources"][-1]["page_number"], 2)
+        # 模拟历史片段，验证迁移会为旧行补索引，且后续修改自动生效。
+        with psycopg.connect() as db:
+            db.execute("DROP INDEX document_chunks_keyword_gin")
+            db.execute("ALTER TABLE document_chunks DROP COLUMN keyword_terms")
+            db.execute("UPDATE document_chunks SET text = '课程 CS-101' WHERE id = %s", (hits[0]["chunk_id"],))
+            db.execute((ROOT / "backend/migrations/007_pdf_keyword_search.sql").read_text())
+        for query in ("CS-101", "ｃｓ－１０１"):
+            records = (await self.client.post(url, headers=A, json={"query": query})).json()
+            self.assertEqual([r["document_id"] for r in records], [doc["id"]])
+        self.assertEqual((await self.client.post(url, headers=A, json={"query": "CS-10"})).json(), [])

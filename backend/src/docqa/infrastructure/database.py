@@ -29,7 +29,7 @@ def database_ready() -> bool:
                 return False
             connection.execute(select(Document.parser_version, Document.chunk_version).limit(0))
             connection.execute(select(DocumentPage.blocks).limit(0))
-            connection.execute(select(DocumentChunk.context).limit(0))
+            connection.execute(select(DocumentChunk.context, DocumentChunk.keyword_terms).limit(0))
             return True
     except SQLAlchemyError:
         return False
