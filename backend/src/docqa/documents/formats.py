@@ -7,8 +7,9 @@ from struct import error as StructError
 import unicodedata
 from zipfile import BadZipFile, ZipFile
 
-from fastapi import HTTPException
 import olefile
+
+from docqa.documents.errors import InvalidDocument, UnsupportedFormat
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MEDIA_TYPES = {
@@ -27,9 +28,9 @@ def checked_name(name: str) -> str:
     if (not name or "/" in name or "\\" in name
             or any(unicodedata.category(char) in ("Cc", "Cs") for char in name)
             or len(name.encode("utf-8")) > 255):
-        raise HTTPException(422, "文件名无效")
+        raise InvalidDocument("文件名无效")
     if suffix(name) not in MEDIA_TYPES:
-        raise HTTPException(415, "支持的扩展名为 " + ", ".join(MEDIA_TYPES))
+        raise UnsupportedFormat("支持的扩展名为 " + ", ".join(MEDIA_TYPES))
     return name
 
 
@@ -55,7 +56,7 @@ def is_text(content: bytes) -> bool:
 
 def validate_content(name: str, content: bytes) -> None:
     if not content:
-        raise HTTPException(422, "不能上传空文件")
+        raise InvalidDocument("不能上传空文件")
     ext = suffix(name)
     if ext == ".pdf":
         valid = content.startswith(b"%PDF-")
@@ -76,4 +77,4 @@ def validate_content(name: str, content: bytes) -> None:
     else:
         valid = is_text(content)
     if not valid:
-        raise HTTPException(415, "文件内容与扩展名不符或格式无法识别")
+        raise UnsupportedFormat("文件内容与扩展名不符或格式无法识别")

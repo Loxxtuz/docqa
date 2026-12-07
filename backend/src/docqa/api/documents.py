@@ -7,9 +7,9 @@ from fastapi import APIRouter, File, Header, HTTPException, Query, Request, Resp
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, StringConstraints
 
-from docqa.api.auth import authenticated, bearer, current_user
-from docqa.documents import store
-from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, checked_name, validate_content
+from docqa.api.auth import authenticated, bearer
+from docqa.api.dependencies import Documents
+from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES
 
 
 class LimitedRequest(Request):
@@ -65,13 +65,13 @@ class Document(FileName):
 
 
 @router.post("/knowledge-bases", status_code=201, response_model=KnowledgeBase, summary="创建知识库")
-def create_base(body: BaseName):
-    return store.create_base(current_user(), body.name)
+def create_base(body: BaseName, service: Documents):
+    return service.create_base(body.name)
 
 
 @router.get("/knowledge-bases", response_model=list[KnowledgeBase], summary="我的知识库")
-def list_bases(limit: Limit = 50, offset: Offset = 0):
-    return store.list_bases(current_user(), limit, offset)
+def list_bases(service: Documents, limit: Limit = 50, offset: Offset = 0):
+    return service.list_bases(limit, offset)
 
 
 @router.get("/documents/formats", summary="查询允许上传的格式与大小")
@@ -85,49 +85,43 @@ def formats():
 def upload(
     base_id: UUID,
     response: Response,
+    service: Documents,
     file: Annotated[UploadFile, File(description="PDF、Word、PowerPoint、TXT 或 Markdown，最大 20 MiB")],
     idempotency_key: Annotated[str | None, Header(min_length=1, max_length=128)] = None,
 ):
-    name = checked_name(file.filename or "")
-    if file.size is not None and file.size > MAX_FILE_BYTES:
-        raise HTTPException(413, "文件超过 20 MiB")
-    content = file.file.read(MAX_FILE_BYTES + 1)
-    if len(content) > MAX_FILE_BYTES:
-        raise HTTPException(413, "文件超过 20 MiB")
-    validate_content(name, content)
-    document, created = store.upload(current_user(), base_id, name, content, idempotency_key)
+    document, created = service.upload(base_id, file.filename or "", file.file, file.size, idempotency_key)
     if not created:
         response.status_code = 200
-    response.headers["Location"] = f"/documents/{document['id']}"
+    response.headers["Location"] = f"/documents/{document.id}"
     return document
 
 
 @router.get("/knowledge-bases/{base_id}/documents", response_model=list[Document], summary="列出库内文档")
-def list_documents(base_id: UUID, limit: Limit = 50, offset: Offset = 0):
-    return store.list_documents(current_user(), base_id, limit, offset)
+def list_documents(base_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
+    return service.list_documents(base_id, limit, offset)
 
 
 @router.get("/documents/{document_id}", response_model=Document, summary="查看文件详情")
-def document(document_id: UUID):
-    return store.get_document(current_user(), document_id)
+def document(document_id: UUID, service: Documents):
+    return service.get_document(document_id)
 
 
 @router.get("/documents/{document_id}/download", response_class=Response, summary="下载原件")
-def download(document_id: UUID):
-    item = store.get_document(current_user(), document_id, download=True)
-    return Response(content=item["content"], media_type=item["media_type"], headers={
-        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(item["filename"], safe=""),
+def download(document_id: UUID, service: Documents):
+    item = service.get_document(document_id, download=True)
+    return Response(content=item.content, media_type=item.media_type, headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(item.filename, safe=""),
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     })
 
 
 @router.patch("/documents/{document_id}", response_model=Document, summary="重命名文件")
-def rename(document_id: UUID, body: FileName):
-    return store.rename_document(current_user(), document_id, checked_name(body.filename))
+def rename(document_id: UUID, body: FileName, service: Documents):
+    return service.rename(document_id, body.filename)
 
 
 @router.delete("/documents/{document_id}", status_code=204, response_class=Response, summary="删除文件")
-def delete(document_id: UUID):
-    store.delete_document(current_user(), document_id)
+def delete(document_id: UUID, service: Documents):
+    service.delete(document_id)
     return Response(status_code=204)

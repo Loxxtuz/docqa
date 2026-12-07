@@ -17,7 +17,7 @@ docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-初始化脚本生成本地 `.env` 和 `data/auth-tokens.json`，重复运行会保留现有密码和令牌。从上一版本升级时也要运行该脚本、安装新增依赖、执行上面的 SQL 并重启 API。数据库默认使用本机端口 `55432`，文件保存在 `data/postgres/`。端口冲突时可调整 `.env` 中的 `PGPORT` 并重启数据库和 API。
+初始化脚本生成本地 `.env` 和 `data/auth-tokens.json`，重复运行会保留现有密码和令牌。已有两张业务表的环境只需安装更新后的依赖并重启 API，SQLAlchemy 直接映射原表。数据库默认使用本机端口 `55432`，文件保存在 `data/postgres/`。端口冲突时可调整 `.env` 中的 `PGPORT` 并重启数据库和 API。
 
 在另一个终端检查服务，或用浏览器打开[本地接口文档](http://127.0.0.1:8000/docs)。
 
@@ -68,8 +68,10 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m unittest discover -s tests -v
 | --- | --- |
 | `frontend/src/` | 文档管理、问答、引用预览和运行统计页面 |
 | `backend/src/docqa/main.py`、`api/` | FastAPI 入口、请求鉴权、健康检查与文档接口 |
-| `backend/src/docqa/infrastructure/` | 数据库连接检查等外部服务访问 |
-| `backend/src/docqa/documents/` | 格式校验、知识库和文件存取，`parsers/` 预留给后续正文解析 |
+| `backend/src/docqa/services/` | 知识库和文档业务规则，包括文件校验、重复上传处理和重命名限制 |
+| `backend/src/docqa/dao/` | `models.py` 映射数据库表，`documents.py` 封装按用户归属查询、分页、行锁和写入 |
+| `backend/src/docqa/infrastructure/` | SQLAlchemy 引擎、连接池、会话工厂和数据库就绪检查 |
+| `backend/src/docqa/documents/` | 文件格式校验和业务异常，`parsers/` 预留给后续正文解析 |
 | `backend/migrations/` | 按编号执行的数据库迁移 |
 | `backend/src/docqa/workers/` | 预留后台任务执行入口，供后续解析与建索引使用 |
 | `backend/src/docqa/retrieval/` | 预留索引构建、关键词检索、向量检索和结果合并 |
@@ -81,6 +83,8 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m unittest discover -s tests -v
 | `data/` | 本地私有文档、解析结果和索引，内容由 Git 忽略 |
 
 目录划分参考了 WeKnora 将接口、文档解析和后台任务分别组织的做法。首版在同一个 Python 项目中维护这些模块。[WeKnora 架构说明](https://github.com/Tencent/WeKnora/blob/main/website-docs/02-architecture/01-overview.md)
+
+以上传为例，API 读取表单并传给 `DocumentService`。Service 校验文件、计算摘要，并判断重试是否对应同一份原件。`DocumentDAO` 使用 SQLAlchemy 查询当前用户的知识库，利用库内唯一约束处理并发上传。每次业务请求使用一个数据库会话，成功时先提交再发送响应，发生异常则回滚。列表和详情只读取元数据，下载时才读取原件。
 
 ## 课题要求
 

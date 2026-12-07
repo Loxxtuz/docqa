@@ -1,0 +1,69 @@
+from collections.abc import Sequence
+from hashlib import sha256
+from typing import BinaryIO
+from uuid import UUID
+
+from docqa.dao.documents import DocumentDAO
+from docqa.dao.models import Document, KnowledgeBase
+from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UploadConflict
+from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, checked_name, suffix, validate_content
+
+
+class DocumentService:
+    def __init__(self, dao: DocumentDAO):
+        self.dao = dao
+
+    def create_base(self, name: str) -> KnowledgeBase:
+        return self.dao.create_base(name)
+
+    def list_bases(self, limit: int, offset: int) -> Sequence[KnowledgeBase]:
+        return self.dao.list_bases(limit, offset)
+
+    def _require_base(self, base_id: UUID) -> KnowledgeBase:
+        base = self.dao.get_base(base_id)
+        if base is None:
+            raise ResourceNotFound("知识库不存在")
+        return base
+
+    def upload(self, base_id: UUID, filename: str, stream: BinaryIO,
+               size: int | None, key: str | None) -> tuple[Document, bool]:
+        name = checked_name(filename)
+        if size is not None and size > MAX_FILE_BYTES:
+            raise FileTooLarge("文件超过 20 MiB")
+        content = stream.read(MAX_FILE_BYTES + 1)
+        if len(content) > MAX_FILE_BYTES:
+            raise FileTooLarge("文件超过 20 MiB")
+        validate_content(name, content)
+        digest = sha256(content).hexdigest()
+
+        base = self._require_base(base_id)
+        document = self.dao.insert_document(base, name, MEDIA_TYPES[suffix(name)], content, digest, key)
+        if document is not None:
+            return document, True
+        existing = self.dao.find_upload(base, key) if key is not None else None
+        if existing is None or existing.original_name != name or existing.sha256 != digest:
+            raise UploadConflict("上传请求编号已被使用，请核对原始请求")
+        return existing, False
+
+    def list_documents(self, base_id: UUID, limit: int, offset: int) -> Sequence[Document]:
+        return self.dao.list_documents(self._require_base(base_id), limit, offset)
+
+    def get_document(self, document_id: UUID, *, download: bool = False) -> Document:
+        document = self.dao.get_document(document_id, download=download)
+        if document is None:
+            raise ResourceNotFound("文档不存在")
+        return document
+
+    def rename(self, document_id: UUID, filename: str) -> Document:
+        name = checked_name(filename)
+        document = self.dao.get_document(document_id, for_update=True)
+        if document is None:
+            raise ResourceNotFound("文档不存在")
+        if suffix(name) != suffix(document.filename):
+            raise InvalidDocument("重命名时请保留文件扩展名")
+        document.filename = name
+        return document
+
+    def delete(self, document_id: UUID) -> None:
+        if not self.dao.delete_document(document_id):
+            raise ResourceNotFound("文档不存在")

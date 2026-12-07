@@ -1,25 +1,31 @@
 import os
 
-import psycopg
-from psycopg.rows import dict_row
+from sqlalchemy import column, create_engine, exists, func, inspect, select, table
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import sessionmaker
 
+from docqa.dao.models import Document, KnowledgeBase
 
-def connect():
-    return psycopg.connect(connect_timeout=3, row_factory=dict_row)
+# psycopg 从 PG* 环境变量读取连接信息。引擎按需建立连接并复用连接池。
+engine = create_engine(
+    "postgresql+psycopg://", connect_args={"connect_timeout": 3},
+    pool_pre_ping=True, pool_timeout=3, hide_parameters=True,
+)
+sessions = sessionmaker(engine, expire_on_commit=False)
 
 
 def database_ready() -> bool:
-    """检查项目数据库能否连接并提供 pgvector 扩展。"""
+    """检查当前 schema 中的业务表和数据库可用的 pgvector 扩展。"""
     required = ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD")
     if not all(os.environ.get(key) for key in required):
         return False
     try:
-        with psycopg.connect(connect_timeout=3, options="-c statement_timeout=3000") as connection:
-            row = connection.execute(
-                """SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector')
-                       AND to_regclass('knowledge_bases') IS NOT NULL
-                       AND to_regclass('documents') IS NOT NULL"""
-            ).fetchone()
-            return bool(row and row[0])
-    except psycopg.Error:
+        with engine.connect() as connection:
+            connection.execute(select(func.set_config("statement_timeout", "3000", True)))
+            extensions = table("pg_available_extensions", column("name"), schema="pg_catalog")
+            vector = connection.scalar(select(exists().where(extensions.c.name == "vector")))
+            inspector = inspect(connection)
+            return bool(vector and inspector.has_table(KnowledgeBase.__tablename__)
+                        and inspector.has_table(Document.__tablename__))
+    except SQLAlchemyError:
         return False

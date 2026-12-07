@@ -17,8 +17,12 @@ from dotenv import load_dotenv
 import httpx
 import psycopg
 from psycopg import sql
+from sqlalchemy import event, inspect
+from sqlalchemy.exc import OperationalError
 
 from docqa.api.auth import current_user
+from docqa.dao.documents import DocumentDAO
+from docqa.infrastructure.database import sessions
 from docqa.main import app
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +71,41 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def upload(self, name, content, headers=A):
         return await self.client.post(self.files, headers=headers, files={"file": (name, content)})
+
+    async def test_existing_document_metadata_and_download(self):
+        # 模拟 ORM 引入前已按原迁移写入的文档。
+        document_id = uuid4()
+        content = b"course notes"
+        with psycopg.connect() as connection:
+            connection.execute(
+                """INSERT INTO documents
+                   (id, knowledge_base_id, filename, original_name, media_type, size_bytes, sha256, content)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                (document_id, self.base, "notes.txt", "notes.txt", "text/plain",
+                 len(content), sha256(content).hexdigest(), content),
+            )
+        with sessions.begin() as session:
+            document = DocumentDAO(session, "a").get_document(document_id)
+            self.assertIn("content", inspect(document).unloaded)
+        path = f"/documents/{document_id}"
+        self.assertEqual((await self.client.get(path, headers=A)).json()["filename"], "notes.txt")
+        self.assertEqual((await self.client.get(path + "/download", headers=A)).content, content)
+        self.assertEqual((await self.client.get("/health/ready")).status_code, 200)
+
+    async def test_failed_commit_rolls_back_before_response(self):
+        name = "应当回滚的知识库"
+
+        def fail_commit(session):
+            raise OperationalError(None, None, RuntimeError("测试提交失败"))
+
+        event.listen(sessions, "before_commit", fail_commit)
+        try:
+            response = await self.client.post("/knowledge-bases", headers=A, json={"name": name})
+        finally:
+            event.remove(sessions, "before_commit", fail_commit)
+        self.assertEqual(response.status_code, 503)
+        items = (await self.client.get("/knowledge-bases", headers=A)).json()
+        self.assertNotIn(name, [item["name"] for item in items])
 
     async def test_formats_and_lifecycle(self):
         fixtures = ROOT / "tests/fixtures"
