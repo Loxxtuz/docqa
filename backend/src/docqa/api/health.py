@@ -13,5 +13,5 @@ def live() -> dict[str, str]:
 @router.get("/ready")
 def ready() -> dict[str, str]:
     if not database_ready():
-        raise HTTPException(status_code=503, detail="请检查数据库连接和 pgvector 环境。")
+        raise HTTPException(status_code=503, detail="请检查数据库连接、pgvector 和业务表迁移。")
     return {"status": "ready"}

@@ -1,6 +1,11 @@
 import os
 
 import psycopg
+from psycopg.rows import dict_row
+
+
+def connect():
+    return psycopg.connect(connect_timeout=3, row_factory=dict_row)
 
 
 def database_ready() -> bool:
@@ -11,7 +16,9 @@ def database_ready() -> bool:
     try:
         with psycopg.connect(connect_timeout=3, options="-c statement_timeout=3000") as connection:
             row = connection.execute(
-                "SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector')"
+                """SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector')
+                       AND to_regclass('knowledge_bases') IS NOT NULL
+                       AND to_regclass('documents') IS NOT NULL"""
             ).fetchone()
             return bool(row and row[0])
     except psycopg.Error:

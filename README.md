@@ -2,7 +2,7 @@
 
 本项目面向课程资料、实验手册和校内政策文件。师生可以选择课程或项目后提问，根据答案中的引用回到原文核对。
 
-当前可以运行 FastAPI 服务，检查 PostgreSQL 连接与 pgvector 扩展是否可用。文档上传、解析、入库与索引构建安排在后续阶段，详见[后端实施 TODO](docs/后端实施TODO.md)。
+当前可以通过 FastAPI 创建私有知识库、上传和管理文档。上传成功表示原件与元数据已持久保存，文件状态为 `uploaded`。解析正文、OCR 和检索索引在后续阶段实现，详见[后端实施 TODO](docs/后端实施TODO.md)。
 
 ## 启动本地开发环境
 
@@ -13,10 +13,11 @@ python3.11 -m venv backend/.venv
 backend/.venv/bin/python -m pip install -r backend/requirements.txt
 python3.11 scripts/init_env.py
 docker compose up -d --wait db
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/001_documents.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-初始化脚本从 `.env.example` 生成本地 `.env` 和随机数据库密码，重复运行会保留原配置。数据库默认使用本机端口 `55432`，文件保存在 `data/postgres/`。端口冲突时可调整 `.env` 中的 `PGPORT` 并重启数据库和 API。保留已有数据库时也应保留对应的密码。
+初始化脚本生成本地 `.env` 和 `data/auth-tokens.json`，重复运行会保留现有密码和令牌。从上一版本升级时也要运行该脚本、安装新增依赖、执行上面的 SQL 并重启 API。数据库默认使用本机端口 `55432`，文件保存在 `data/postgres/`。端口冲突时可调整 `.env` 中的 `PGPORT` 并重启数据库和 API。
 
 在另一个终端检查服务，或用浏览器打开[本地接口文档](http://127.0.0.1:8000/docs)。
 
@@ -25,16 +26,51 @@ curl -fsS http://127.0.0.1:8000/health/live
 curl -fsS http://127.0.0.1:8000/health/ready
 ```
 
-`/health/live` 返回 `{"status":"ok"}` 表示 API 可达。`/health/ready` 返回 `{"status":"ready"}` 表示 API 可以用项目配置连接数据库并查到 pgvector。数据库不可用时，就绪接口返回 HTTP 503。结束开发时，在 API 终端按 Ctrl+C，再执行 `docker compose stop db`。
+`/health/live` 返回 `{"status":"ok"}` 表示 API 可达。`/health/ready` 检查数据库连接、pgvector 和两张业务表，环境就绪时返回 `{"status":"ready"}`，未就绪时返回 HTTP 503。结束开发时，在 API 终端按 Ctrl+C，再执行 `docker compose stop db`。
+
+## 文档上传与访问
+
+打开本地接口文档，点 **Authorize**，从本机 `data/auth-tokens.json` 选择 `demo-a` 或 `demo-b`，填入该用户的令牌值。先用 `POST /knowledge-bases` 创建课程库，再用返回的 ID 上传文件。前端调用时发送 `Authorization: Bearer <token>`，使用 `multipart/form-data` 的 `file` 字段上传一份原件。
+
+| 文件类型 | 允许的扩展名 |
+| --- | --- |
+| PDF | `.pdf` |
+| Word | `.doc`、`.docx` |
+| PowerPoint | `.ppt`、`.pptx` |
+| 纯文本、Markdown | `.txt`、`.md` |
+
+单文件上限 **20 MiB**。扩展名忽略大小写。上传时检查 PDF 文件头、Office 容器结构或文本编码。文本接受 UTF-8、GB18030，以及带 BOM 的 UTF-16 和 UTF-32。原件字节和元数据保存在同一 PostgreSQL 事务中，同名文件取得独立编号。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `POST /knowledge-bases`、`GET /knowledge-bases` | 创建、列出自己的知识库 |
+| `GET /documents/formats` | 供前端查询扩展名和大小上限 |
+| `POST /knowledge-bases/{id}/documents` | 上传并返回文件编号、文件名、所属库、大小、SHA-256、上传时间和状态 |
+| `GET /knowledge-bases/{id}/documents` | 分页列出文件，支持 `limit` 和 `offset` |
+| `GET /documents/{id}`、`GET /documents/{id}/download` | 查看元数据，或按当前文件名下载原始字节 |
+| `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |
+| `DELETE /documents/{id}` | 删除原件与元数据，成功返回 204 |
+
+首次上传返回 201。前端可在一次上传尝试中生成 `Idempotency-Key`，重试时复用。在同一库内，文件名和内容一致时返回 200 和已有编号，相同键对应不同文件则返回 409。格式不符返回 415，过大返回 413，空文件返回 422。
+
+知识库和文件接口经应用内的路由网关处理。`@authenticated` 在读取表单前校验令牌，将用户 ID 存入请求级 `ContextVar`，请求结束后复位。每个用户只能访问自己的知识库和文件。令牌缺失或无效返回 401，文档不存在或属于其他用户均返回 404。令牌由本机文件管理，编辑后重启 API 生效。
+
+在开发数据库运行期间，可执行以下命令验证上传、下载、重命名、删除与用户隔离。测试会创建和清理自己的临时数据库 schema。
+
+```sh
+backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
+PYTHONPATH=backend/src backend/.venv/bin/python -m unittest discover -s tests -v
+```
 
 ## 目录
 
 | 路径 | 用途 |
 | --- | --- |
 | `frontend/src/` | 文档管理、问答、引用预览和运行统计页面 |
-| `backend/src/docqa/main.py`、`api/` | FastAPI 入口与 HTTP 路由，现有接口为存活和就绪检查 |
+| `backend/src/docqa/main.py`、`api/` | FastAPI 入口、请求鉴权、健康检查与文档接口 |
 | `backend/src/docqa/infrastructure/` | 数据库连接检查等外部服务访问 |
-| `backend/src/docqa/documents/` | 预留文档上传、文档库管理与处理状态，`parsers/` 负责按格式提取内容和位置 |
+| `backend/src/docqa/documents/` | 格式校验、知识库和文件存取，`parsers/` 预留给后续正文解析 |
+| `backend/migrations/` | 按编号执行的数据库迁移 |
 | `backend/src/docqa/workers/` | 预留后台任务执行入口，供后续解析与建索引使用 |
 | `backend/src/docqa/retrieval/` | 预留索引构建、关键词检索、向量检索和结果合并 |
 | `backend/src/docqa/chat/`、`statistics/` | 预留会话、引用与运行统计 |
@@ -44,7 +80,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `docs/` | 项目文档和开源项目调研 |
 | `data/` | 本地私有文档、解析结果和索引，内容由 Git 忽略 |
 
-目录划分参考了 WeKnora 将接口、文档解析和后台任务分别组织的做法。后续由前端发起文件上传，API 接收原件，后台调用解析器并写入索引。首版在同一个 Python 项目中维护这些模块。[WeKnora 架构说明](https://github.com/Tencent/WeKnora/blob/main/website-docs/02-architecture/01-overview.md)
+目录划分参考了 WeKnora 将接口、文档解析和后台任务分别组织的做法。首版在同一个 Python 项目中维护这些模块。[WeKnora 架构说明](https://github.com/Tencent/WeKnora/blob/main/website-docs/02-architecture/01-overview.md)
 
 ## 课题要求
 

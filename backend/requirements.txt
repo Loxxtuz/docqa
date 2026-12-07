@@ -3,6 +3,8 @@ fastapi==0.165.2
 uvicorn==0.55.0
 psycopg[binary]==3.3.9
 python-dotenv==1.2.4
+python-multipart==0.0.34
+olefile==0.47
 
 # 固定上述组件在开发环境中使用的间接依赖
 annotated-doc==0.0.7
