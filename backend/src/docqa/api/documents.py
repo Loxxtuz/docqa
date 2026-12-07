@@ -9,11 +9,12 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, StringConstraints
 
 from docqa.api.auth import authenticated, bearer
-from docqa.api.dependencies import Documents
+from docqa.api.dependencies import Documents, Jobs
 from docqa.documents.chunking import Chunk
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, suffix
 from docqa.documents.parsers.pdf import PageBlock
 from docqa.documents.parsers.text import TextPreview
+from docqa.services.jobs import JobInfo
 
 
 class LimitedRequest(Request):
@@ -72,6 +73,11 @@ class Document(FileName):
     parse_error: str | None
     parser_version: int | None
     chunk_version: int | None
+    revision: int
+
+
+class UploadResult(Document):
+    job_id: UUID | None
 
 
 class DocumentPage(BaseModel):
@@ -84,6 +90,7 @@ class DocumentChunk(Chunk):
     id: UUID
     document_id: UUID
     chunk_number: int
+    revision: int
 
 
 @router.post("/knowledge-bases", status_code=201, response_model=KnowledgeBase, summary="创建知识库")
@@ -101,9 +108,9 @@ def formats():
     return {"extensions": list(MEDIA_TYPES), "max_file_bytes": MAX_FILE_BYTES}
 
 
-@router.post("/knowledge-bases/{base_id}/documents", response_model=Document, status_code=201,
+@router.post("/knowledge-bases/{base_id}/documents", response_model=UploadResult, status_code=201,
              form_limits={"max_files": 1, "max_fields": 0},
-             responses={200: {"model": Document, "description": "已保存过的同一上传请求"}}, summary="上传文档")
+             responses={200: {"model": UploadResult, "description": "已保存过的同一上传请求"}}, summary="上传文档")
 def upload(
     base_id: UUID,
     response: Response,
@@ -118,11 +125,11 @@ def upload(
         part["Content-Type"] = file.content_type
         if part.get_content_type() == "text/plain":
             encoding = part.get_content_charset()
-    document, created = service.upload(base_id, name, file.file, file.size, idempotency_key, encoding)
+    document, created, job_id = service.upload(base_id, name, file.file, file.size, idempotency_key, encoding)
     if not created:
         response.status_code = 200
     response.headers["Location"] = f"/documents/{document.id}"
-    return document
+    return UploadResult(**Document.model_validate(document, from_attributes=True).model_dump(), job_id=job_id)
 
 
 @router.get("/knowledge-bases/{base_id}/documents", response_model=list[Document], summary="列出库内文档")
@@ -135,20 +142,22 @@ def document(document_id: UUID, service: Documents):
     return service.get_document(document_id)
 
 
-@router.post("/documents/{document_id}/parse", name="parse_pdf", response_model=Document, summary="解析已上传的 PDF 或 TXT")
-def parse_document(document_id: UUID, service: Documents, encoding: TextEncoding = None):
-    return service.parse_document(document_id, encoding)
+@router.post("/documents/{document_id}/parse", name="parse_pdf", response_model=JobInfo, status_code=202, summary="解析已上传的 PDF 或 TXT")
+def parse_document(document_id: UUID, service: Jobs, encoding: TextEncoding = None):
+    return service.submit(document_id, "parse", encoding)
 
 
 @router.get("/documents/{document_id}/text", response_model=TextPreview, summary="按行读取 TXT 正文")
-def text_preview(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
-    return service.text_preview(document_id, limit, offset)
+def text_preview(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0,
+                 revision: Annotated[int | None, Query(ge=1)] = None):
+    return service.text_preview(document_id, limit, offset, revision)
 
 
 @router.get("/documents/{document_id}/pages", response_model=list[DocumentPage],
             response_model_exclude_none=True, summary="按页读取 PDF 正文和来源位置")
-def list_pages(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
-    return service.list_pages(document_id, limit, offset)
+def list_pages(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0,
+               revision: Annotated[int | None, Query(ge=1)] = None):
+    return service.list_pages(document_id, limit, offset, revision)
 
 
 @router.get("/documents/{document_id}/chunks", response_model=list[DocumentChunk],
@@ -176,3 +185,24 @@ def rename(document_id: UUID, body: FileName, service: Documents):
 def delete(document_id: UUID, service: Documents):
     service.delete(document_id)
     return Response(status_code=204)
+
+
+@router.get("/documents/{document_id}/citations/{chunk_id}", response_model=DocumentChunk,
+            response_model_exclude_none=True, summary="按原片段编号查看引用及其版本")
+def citation(document_id: UUID, chunk_id: UUID, service: Documents):
+    return service.citation(document_id, chunk_id)
+
+
+@router.get("/documents/{document_id}/jobs", response_model=list[JobInfo], summary="查看文档的处理记录")
+def jobs(document_id: UUID, service: Jobs, limit: Limit = 50, offset: Offset = 0):
+    return service.list_jobs(document_id, limit, offset)
+
+
+@router.get("/jobs/{job_id}", response_model=JobInfo, summary="查询任务进度和失败原因")
+def job(job_id: UUID, service: Jobs):
+    return service.get(job_id)
+
+
+@router.post("/jobs/{job_id}/retry", status_code=202, response_model=JobInfo, summary="重试失败的任务")
+def retry(job_id: UUID, service: Jobs):
+    return service.retry(job_id)

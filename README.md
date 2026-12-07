@@ -23,8 +23,15 @@ docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER
 backend/.venv/bin/python scripts/setup_embedding_model.py
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/008_chunk_embeddings.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/009_vector_hnsw.sql
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/010_processing_jobs.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/011_embedding_input_digest.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
+```
+
+另开一个终端，从仓库根目录启动文档工作进程。它每秒检查一次 PostgreSQL 任务队列，读取与 API 相同的 `.env`。停止后任务保存在数据库里，重新启动即可继续处理。开发结束时可在该终端按 Ctrl+C。
+
+```sh
+PYTHONPATH=backend/src backend/.venv/bin/python -m docqa.workers.documents
 ```
 
 初始化脚本生成本地 `.env` 和 `data/auth-tokens.json`，重复运行会保留现有密码和令牌。升级时安装新的依赖，按编号执行尚未应用的迁移，再重启 API。数据库默认使用本机端口 `55432`，文件保存在 `data/postgres/`。端口冲突时可调整 `.env` 中的 `PGPORT` 并重启数据库和 API。
@@ -65,17 +72,20 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `POST /knowledge-bases/{id}/search` | 检索当前库的片段，支持关键词、向量和混合模式并返回原文位置。[参数与示例](docs/向量与混合检索.md) |
 | `POST /knowledge-bases/{id}/vector-index` | 提前为已有片段补建当前模型版本的向量 |
 | `GET /documents/{id}/index` | 查看单份文档的分片版本、模型版本、带关键词的片段数和已有向量的片段数 |
-| `POST /documents/{id}/reindex` | 为当前文档补建索引。加 `?force=true` 可重新计算该文档的关键词与向量。[设计与调用示例](docs/文档索引设计.md) |
+| `POST /documents/{id}/reindex` | 提交后台重建任务，返回 HTTP 202 和任务编号。`?force=false` 仅补建缺失或过期的索引。[设计与调用示例](docs/文档索引设计.md) |
 | `GET /documents/{id}/chunks` | 按原文顺序返回 PDF 或 TXT 片段与来源，支持 `limit`、`offset` |
-| `POST /documents/{id}/parse` | 为 PDF 或 TXT 补解析、升级旧结果或重试失败的解析。当前版本已有成功结果时直接复用 |
+| `POST /documents/{id}/parse` | 提交 PDF 或 TXT 补解析任务，返回 HTTP 202 和任务编号 |
+| `GET /jobs/{job_id}`、`GET /documents/{id}/jobs` | 查任务进度、失败原因，或分页查看一份文档的任务记录 |
+| `POST /jobs/{job_id}/retry` | 重新排队最近的失败任务，返回 HTTP 202，保留任务编号 |
+| `GET /documents/{id}/citations/{chunk_id}` | 用检索结果中的片段编号取回当时的正文、来源位置和版本 |
 | `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |
 | `DELETE /documents/{id}` | 删除原件与元数据，成功返回 204 |
 
-首次上传返回 201。前端可在一次上传尝试中生成 `Idempotency-Key`，重试时复用。在同一库内，文件名和内容一致时返回 200 和已有编号，相同键对应不同文件则返回 409。格式不符返回 415，过大返回 413，空文件返回 422。
+首次上传返回 201。PDF 和 TXT 的响应包含 `job_id`，前端可轮询 `GET /jobs/{job_id}`，待 `status=succeeded` 后读取正文和片段。Office、Markdown 当前仅保存原件，`job_id` 为空。前端可在一次上传尝试中生成 `Idempotency-Key`，重试时复用。在同一库内，文件名和内容一致时返回 200 和已有编号，相同键对应不同文件则返回 409。格式不符返回 415，过大返回 413，空文件返回 422。
 
 **导入 TXT。** 上传已有编码声明的文本时，可在 multipart 的文件部分发送 `Content-Type: text/plain; charset=big5`，或在上传地址添加 `?encoding=big5`。查询参数优先。支持 UTF-8、UTF-16/32、GB18030、GBK、GB2312、Big5 和 CP950。无 BOM 的 UTF-16/32 需要明确字节序，例如 `utf-16-le`。未声明编码时，先识别 BOM，再依次尝试 UTF-8 和 GB18030。原件下载保留上传时的字节。
 
-**纠正编码。** 如果旧通知中的 `課程` 显示为 `揭祘`，可用 `POST /documents/{id}/parse?encoding=big5` 从原件重新解码。指定编码与 BOM 冲突或正文无法解码时返回 HTTP 415，已有正文仍可读取。不带参数调用解析接口，可以升级旧结果，升级时沿用先前成功解析的编码。上传重试沿用原有规则，同一知识库内，相同请求编号、原文件名和内容返回已有文档；修改解码方式使用解析接口。
+**纠正编码。** 如果旧通知中的 `課程` 显示为 `揭祘`，可用 `POST /documents/{id}/parse?encoding=big5` 从原件重新解码。补解析时，指定编码与 BOM 冲突或正文无法解码会使任务进入 `failed`，详情见任务的 `error` 字段，已有正文仍可读取。不带参数调用解析接口，可以升级旧结果，升级时沿用先前成功解析的编码。上传重试沿用原有规则，同一知识库内，相同请求编号、原文件名和内容返回已有文档；修改解码方式使用解析接口。
 
 **读取 TXT。** 第 2 版解析器移除文件开头的 BOM，将 CRLF、CR、NEL（U+0085）、行分隔符（U+2028）和段分隔符（U+2029）统一为 LF，保留空行、缩进、换页符和行尾空格。含有正文的 TXT 状态为 `parsed`，纯空白或只有 BOM 的 TXT 为 `no_text`。历史 TXT 可用 `POST /documents/{id}/parse` 生成正文或更新行号。
 
@@ -83,9 +93,9 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 **TXT 分片。** 第 2 版按行首明确标出的章节、条款、实验、步骤或成对问答划分正文。长条款和长答案的后续片段在 `context` 中保留标题或原问题及其行号，可按标题和正文中的关键词一起查找。普通文本每片最多 512 个 Unicode 字符，超长时优先在窗口后半段的段落、换行或标点处断开。片段正文无重叠。[开源做法、识别规则与样例对照](docs/TXT分片优化记录.md)
 
-每个 TXT 片段的 `sources[0]` 保存起止行号 `start_line`、`end_line`，以及规范化正文中的字符范围 `[start_offset, end_offset)`。例如，来源为第 3 至 4 行时，用 `GET /documents/{id}/text?offset=2&limit=2` 即可查看对应两行。已解析的历史 TXT 首次读取片段或调用补解析接口时，会从已保存的正文重建分片和关键词索引，生成新的片段 ID。再次读取时复用这些 ID。重新指定编码使正文变化后，片段和索引随正文一起更新。
+每个 TXT 片段的 `sources[0]` 保存起止行号 `start_line`、`end_line`，以及规范化正文中的字符范围 `[start_offset, end_offset)`。例如，来源为第 3 至 4 行时，用 `GET /documents/{id}/text?offset=2&limit=2` 即可查看对应两行。历史 TXT 可通过补解析任务升级分片规则，按已保存的正文生成新版片段。查阅旧引用时，在正文接口带上片段的 `revision` 参数。重新指定编码使正文变化后，片段和索引随正文一起更新。
 
-上传 [两页中文实验手册](tests/fixtures/lab-manual.pdf) 后，可从响应读取 `id`、`parse_status` 和 `page_count`。对这份样例请求 `GET /documents/{id}/pages?offset=1&limit=1` 会返回物理第 2 页，正文包含延期说明。只有文档所有者可读取页面或发起解析，删除文档时一并删除页文本。下表为 PDF 的解析状态。
+上传 [两页中文实验手册](tests/fixtures/lab-manual.pdf) 后，从上传响应取 `id` 和 `job_id`。任务完成后读取文档详情中的 `parse_status` 和 `page_count`。对这份样例请求 `GET /documents/{id}/pages?offset=1&limit=1` 会返回物理第 2 页，正文包含延期说明。只有文档所有者可读取页面或发起解析，删除文档时一并删除页文本。下表为 PDF 的解析状态。
 
 | `parse_status` | 含义 |
 | --- | --- |
@@ -94,13 +104,13 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `failed` | 加密或无法解析等错误见 `parse_error`，原件可以下载，页面列表为空。 |
 | `not_parsed` | 旧文档尚未解析，或文件格式属于其他类型。 |
 
-文件状态 `status=uploaded` 表示原件已保存。通过上传格式检查的 PDF 即使解析失败，首次上传仍返回 201。解析器第 2 版用 PyMuPDF 提取版面，RapidOCR 使用安装包自带模型在本机执行识别。上传仍会等待解析完成。对旧版成功结果调用补解析接口时，成功后原子替换页面并返回 `parser_version=2`，升级失败会保留旧页，原因可从 `parse_error` 查看。
+文件状态 `status=uploaded` 表示原件已保存。通过上传格式检查的 PDF 即使解析失败，首次上传仍返回 201。解析器第 2 版用 PyMuPDF 提取版面，RapidOCR 使用安装包自带模型在本机执行识别。工作进程负责 OCR 和分片。升级成功后，新版页面和片段在同一个事务中发布。升级失败时可继续读取上次成功的版本。
 
 上传[五页版面样例](tests/fixtures/pdf-layouts.pdf)可以分别检查双栏、课程表、图文混排、中文扫描和空白页。每个块的 `kind` 为 `text`、`table` 或 `ocr`，`bbox` 是按显示页左上角计算的相对坐标 `[左, 上, 右, 下]`，取值 0 到 1。表格块提供 `rows`，OCR 块提供模型识别分数 `confidence`。识别为重复页眉或页脚的块带 `role`，仍可用于定位。历史页可先按原有的 `text` 展示。
 
 **PDF 分片。** `chunk_version=2` 按阅读顺序切分正文，每段最多 512 个 Unicode 字符，优先保留完整句子。编号章节、条款、实验和步骤另起一段。规则表格每个数据行独立成段，保留首行表头和完整数据行。已识别的表题随每行返回。明确的续文和版面连续的未完句可以跨相邻页，空白页断开上下文。[开源实现、分片规则与样例对照](docs/PDF分片优化记录.md)
 
-`GET /documents/{id}/chunks` 按文档内的 `chunk_number` 返回片段。以样例中的数据结构一行为例，`text` 含课程名、3.5 学分和 56 学时，`context` 给出表题及其来源，`sources` 指向数据行。每处来源包含从 1 开始的物理页码，有版面数据时还有块号和相对矩形。文本来源的 `char_start`、`char_end` 是块内从 0 开始、左闭右开的 Unicode 字符区间。只有页正文的历史记录使用整页内的区间。表格的 `row_number` 从 1 开始，表头占第 1 行。首次访问旧版分片时，服务用已保存的页面在一个事务内重建，分片 ID 会重新生成。
+`GET /documents/{id}/chunks` 按文档内的 `chunk_number` 返回片段。以样例中的数据结构一行为例，`text` 含课程名、3.5 学分和 56 学时，`context` 给出表题及其来源，`sources` 指向数据行。每处来源包含从 1 开始的物理页码，有版面数据时还有块号和相对矩形。文本来源的 `char_start`、`char_end` 是块内从 0 开始、左闭右开的 Unicode 字符区间。只有页正文的历史记录使用整页内的区间。表格的 `row_number` 从 1 开始，表头占第 1 行。重建会生成新的片段 ID。旧片段仍可按引用编号读取，页面接口支持 `?revision=版本号` 查看当时的解析页。
 
 知识库和文件接口经应用内的路由网关处理。`@authenticated` 在读取表单前校验令牌，将用户 ID 存入请求级 `ContextVar`，请求结束后复位。每个用户只能访问自己的知识库和文件。令牌缺失或无效返回 401，文档不存在或属于其他用户均返回 404。令牌由本机文件管理，编辑后重启 API 生效。
 
@@ -122,7 +132,7 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m unittest discover -s tests -v
 | `backend/src/docqa/infrastructure/` | SQLAlchemy 引擎、连接池、会话工厂和数据库就绪检查 |
 | `backend/src/docqa/documents/` | 文件格式校验、PDF 解析进程、版面提取和 OCR |
 | `backend/migrations/` | 按编号执行的数据库迁移 |
-| `backend/src/docqa/workers/` | 预留后台任务执行入口，供后续解析与建索引使用 |
+| `backend/src/docqa/workers/` | 领取解析和重建任务，记录处理阶段并发布文档版本 |
 | `backend/src/docqa/retrieval/` | 关键词问句处理、本地向量编码、候选策略和排名融合 |
 | `backend/src/docqa/chat/`、`statistics/` | 预留会话、引用与运行统计 |
 | `backend/requirements.txt` | 运行依赖及本次验证的版本 |

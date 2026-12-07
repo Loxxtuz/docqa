@@ -3,8 +3,9 @@ from uuid import UUID
 from fastapi import APIRouter, Security
 
 from docqa.api.auth import AuthenticatedRoute, bearer
-from docqa.api.dependencies import Indexes
-from docqa.services.indexing import DocumentIndexStatus, IndexBuildResult
+from docqa.api.dependencies import Indexes, Jobs
+from docqa.services.indexing import DocumentIndexStatus
+from docqa.services.jobs import JobInfo
 
 router = APIRouter(route_class=AuthenticatedRoute, dependencies=[Security(bearer)], tags=["索引管理"])
 
@@ -14,9 +15,9 @@ def index_status(document_id: UUID, service: Indexes) -> DocumentIndexStatus:
     return service.status(document_id)
 
 
-@router.post("/documents/{document_id}/reindex", summary="补建文档索引，force=true 时重新计算")
-def reindex(document_id: UUID, service: Indexes, force: bool = False) -> IndexBuildResult:
-    return service.build_document(document_id, force=force)
+@router.post("/documents/{document_id}/reindex", status_code=202, summary="后台重建文档索引，force=false 时仅补建")
+def reindex(document_id: UUID, service: Jobs, force: bool = True) -> JobInfo:
+    return service.submit(document_id, "reindex", force=force)
 
 
 @router.post("/knowledge-bases/{base_id}/vector-index", summary="为当前库补建缺失的向量")

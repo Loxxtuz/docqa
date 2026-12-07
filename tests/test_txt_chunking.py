@@ -110,6 +110,7 @@ class TextChunkAPITests(APITestCase):
         self.assertEqual(before.raise_for_status().json(), [])
 
         with patch("docqa.services.documents.parse_text", side_effect=AssertionError("重复解码原件")):
+            await self.parse(path)
             rebuilt = (await self.client.get(path + "/chunks", headers=A)).raise_for_status().json()
         self.assertTrue({c["id"] for c in original}.isdisjoint(c["id"] for c in rebuilt))
         hit, = (await self.client.post(search, headers=A, json=query)).raise_for_status().json()
@@ -119,7 +120,8 @@ class TextChunkAPITests(APITestCase):
         self.assertEqual(hit["context"], [{"kind": "heading", "text": question, "source": {
             "start_line": 1, "end_line": 1, "start_offset": 0, "end_offset": len(question),
         }}])
-        parsed = (await self.client.post(path + "/parse", headers=A)).raise_for_status().json()
+        await self.parse(path)
+        parsed = await self.metadata(response)
         self.assertEqual(parsed["chunk_version"], TEXT_CHUNK_VERSION)
         self.assertEqual((await self.client.get(path + "/chunks", headers=A)).json(), rebuilt)
 
@@ -128,7 +130,8 @@ class TextChunkAPITests(APITestCase):
         uploaded = await self.client.post(self.files, params={"encoding": "big5"}, headers=A,
                                           files={"file": ("教務.txt", raw)})
         self.assertEqual(uploaded.status_code, 201, uploaded.text)
-        self.assertEqual(uploaded.json()["chunk_version"], TEXT_CHUNK_VERSION)
+        await self.finish_upload(uploaded)
+        self.assertEqual((await self.metadata(uploaded))["chunk_version"], TEXT_CHUNK_VERSION)
         path = uploaded.headers["location"]
         chunks_url = path + "/chunks"
         search_url = f"/knowledge-bases/{self.base}/search"
@@ -142,12 +145,12 @@ class TextChunkAPITests(APITestCase):
         self.assertEqual((hit["chunk_id"], hit["sources"]), (chunk["id"], chunk["sources"]))
         self.assertEqual((await self.client.get(chunks_url, headers=B)).status_code, 404)
         self.assertEqual((await self.client.get(chunks_url)).status_code, 401)
-        for charset, status in (("utf-8", 415), ("big5", 200)):
-            parsed = await self.client.post(path + "/parse", headers=A, params={"encoding": charset})
-            self.assertEqual(parsed.status_code, status)
+        for charset, status in (("utf-8", "failed"), ("big5", "succeeded")):
+            parsed = await self.parse(path, encoding=charset)
+            self.assertEqual(parsed["status"], status)
             self.assertEqual((await self.client.get(chunks_url, headers=A)).json(), chunks)
-        changed = await self.client.post(path + "/parse", headers=A, params={"encoding": "gb18030"})
-        self.assertEqual(changed.status_code, 200)
+        changed = await self.parse(path, encoding="gb18030")
+        self.assertEqual(changed["status"], "succeeded")
         new, = (await self.client.get(chunks_url, headers=A)).json()
         self.assertNotEqual(new["id"], chunk["id"])
         self.assertEqual(new["text"], raw.decode("gb18030").replace("\r\n", "\n"))
@@ -166,16 +169,15 @@ class TextChunkAPITests(APITestCase):
             db.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
             db.execute("UPDATE documents SET chunk_version = NULL WHERE id = %s", (document_id,))
         with patch("docqa.services.documents.parse_text", side_effect=AssertionError("重复解码原件")):
-            first, second, parsed = await asyncio.gather(self.client.get(path + "/chunks", headers=A),
-                                                         self.client.get(path + "/chunks", headers=A),
-                                                         self.client.post(path + "/parse", headers=A))
+            await self.parse(path)
+            first, second = await asyncio.gather(*(self.client.get(path + "/chunks", headers=A) for _ in range(2)))
         self.assertEqual(first.status_code, 200)
         self.assertEqual(first.json(), second.json())
-        self.assertEqual(parsed.json()["chunk_version"], TEXT_CHUNK_VERSION)
+        self.assertEqual((await self.metadata(uploaded))["chunk_version"], TEXT_CHUNK_VERSION)
         self.assertEqual([chunk["chunk_number"] for chunk in first.json()], [1, 2, 3])
         later = await self.client.get(path + "/chunks?offset=1&limit=1", headers=A)
         self.assertEqual(later.json(), first.json()[1:2])
         blank = await self.upload("空白.txt", b"\r\n \t")
-        self.assertEqual(blank.json()["parse_status"], "no_text")
-        self.assertEqual(blank.json()["chunk_version"], TEXT_CHUNK_VERSION)
+        self.assertEqual((await self.metadata(blank))["parse_status"], "no_text")
+        self.assertEqual((await self.metadata(blank))["chunk_version"], TEXT_CHUNK_VERSION)
         self.assertEqual((await self.client.get(blank.headers["location"] + "/chunks", headers=A)).json(), [])

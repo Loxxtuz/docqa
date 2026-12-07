@@ -43,6 +43,7 @@ class Document(Base):
     parse_error: Mapped[str | None] = mapped_column(Text)
     page_count: Mapped[int | None]
     parser_version: Mapped[int | None]
+    revision: Mapped[int] = mapped_column(server_default="0")
     chunk_version: Mapped[int | None]
 
 
@@ -51,6 +52,7 @@ class DocumentText(Base):
     __table_args__ = (CheckConstraint("line_count >= 0"),)
 
     document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(primary_key=True, server_default="1")
     encoding: Mapped[str] = mapped_column(Text)
     text: Mapped[str] = mapped_column(Text)
     line_count: Mapped[int]
@@ -61,6 +63,7 @@ class DocumentPage(Base):
     __table_args__ = (CheckConstraint("page_number > 0"),)
 
     document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(primary_key=True, server_default="1")
     page_number: Mapped[int] = mapped_column(primary_key=True)
     text: Mapped[str] = mapped_column(Text)
     blocks: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
@@ -69,13 +72,14 @@ class DocumentPage(Base):
 class DocumentChunk(Base):
     __tablename__ = "document_chunks"
     __table_args__ = (
-        UniqueConstraint("document_id", "chunk_number"),
+        UniqueConstraint("document_id", "revision", "chunk_number"),
         CheckConstraint("chunk_number > 0"),
         CheckConstraint("kind IN ('text', 'table')"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    revision: Mapped[int] = mapped_column(server_default="1")
     chunk_number: Mapped[int]
     kind: Mapped[str] = mapped_column(Text)
     text: Mapped[str] = mapped_column(Text)
@@ -94,3 +98,22 @@ class ChunkEmbedding(Base):
     model_key: Mapped[str] = mapped_column(Text)
     input_digest: Mapped[bytes | None]
     embedding = mapped_column(VECTOR(512), nullable=False)
+
+
+class ProcessingJob(Base):
+    __tablename__ = "processing_jobs"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(Text)
+    encoding: Mapped[str | None] = mapped_column(Text)
+    force: Mapped[bool] = mapped_column(server_default="false")
+    status: Mapped[str] = mapped_column(Text, server_default="queued")
+    stage: Mapped[str] = mapped_column(Text, server_default="queued")
+    progress: Mapped[int] = mapped_column(server_default="0")
+    vectors_written: Mapped[int | None]
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)
+    revision: Mapped[int | None]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.clock_timestamp())

@@ -11,15 +11,23 @@ from docqa.retrieval.embeddings import EmbeddingUnavailable, local_encoder
 
 
 class DocumentIndexTests(APITestCase):
+    async def build(self, path, *, force=True):
+        accepted = await self.client.post(path + "/reindex", headers=A, params={"force": force})
+        self.assertEqual(accepted.status_code, 202, accepted.text)
+        job = await self.finish_job(accepted.json()["id"])
+        self.assertEqual(job["status"], "succeeded", job)
+        return job
+
     async def test_document_and_library_build_share_pending_vectors(self):
         pdf = await self.upload("手册.pdf", (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes())
         txt = await self.upload("通知.txt", "下周一在教务处提交。".encode())
         document, library = await asyncio.gather(
-            self.client.post(pdf.headers["location"] + "/reindex", headers=A),
+            self.build(pdf.headers["location"], force=False),
             self.client.post(f"/knowledge-bases/{self.base}/vector-index", headers=A),
         )
-        built = document.raise_for_status().json()
-        self.assertEqual((built["index"]["state"], built["index"]["vector_chunks"]), ("ready", 2))
+        built = document
+        status = (await self.client.get(pdf.headers["location"] + "/index", headers=A)).json()
+        self.assertEqual((status["state"], status["vector_chunks"]), ("ready", 2))
         self.assertEqual(built["vectors_written"] + library.raise_for_status().json()["indexed"], 3)
         status = (await self.client.get(txt.headers["location"] + "/index", headers=A)).raise_for_status().json()
         self.assertEqual((status["state"], status["vector_chunks"]), ("ready", 1))
@@ -34,10 +42,10 @@ class DocumentIndexTests(APITestCase):
             db.execute("CREATE OR REPLACE FUNCTION docqa_chunk_terms(body text, context jsonb) RETURNS text[] "
                        "LANGUAGE sql IMMUTABLE STRICT RETURN ARRAY['testindexterm']::text[]")
         try:
-            result = await self.client.post(chosen.headers["location"] + "/reindex?force=true", headers=A)
-            result.raise_for_status()
+            await self.build(chosen.headers["location"])
             with psycopg.connect() as db:
                 rows = db.execute("SELECT document_id::text, keyword_terms FROM document_chunks "
+                                  "c JOIN documents d ON d.id=c.document_id AND d.revision=c.revision "
                                   "WHERE document_id IN (%s,%s)", ids)
                 terms = dict(rows.fetchall())
             self.assertEqual(terms[ids[0]], ["testindexterm"])
@@ -57,8 +65,9 @@ class DocumentIndexTests(APITestCase):
         before = (await self.client.get(path + "/index", headers=A)).raise_for_status().json()
         self.assertEqual((before["state"], before["chunk_count"], before["keyword_chunks"], before["vector_chunks"]),
                          ("needs_vectors", 2, 2, 0))
-        builds = await asyncio.gather(*(self.client.post(path + "/reindex", headers=A) for _ in range(2)))
-        self.assertEqual(sorted(b.raise_for_status().json()["vectors_written"] for b in builds), [0, 2])
+        builds = await asyncio.gather(*(self.client.post(path + "/reindex?force=false", headers=A) for _ in range(2)))
+        self.assertEqual(builds[0].json()["id"], builds[1].json()["id"])
+        self.assertEqual((await self.finish_job(builds[0].json()["id"]))["vectors_written"], 2)
         ready = (await self.client.get(path + "/index", headers=A)).raise_for_status().json()
         self.assertEqual((ready["state"], ready["vector_chunks"]), ("ready", 2))
         self.assertEqual((await self.client.get(other + "/index", headers=A)).json()["vector_chunks"], 0)
@@ -66,11 +75,15 @@ class DocumentIndexTests(APITestCase):
         with psycopg.connect() as db:
             db.execute("UPDATE chunk_embeddings SET model_key='old' WHERE chunk_id=%s", (chunks[0]["id"],))
         self.assertEqual((await self.client.get(path + "/index", headers=A)).json()["vector_chunks"], 1)
-        repaired = await self.client.post(path + "/reindex", headers=A)
-        self.assertEqual(repaired.raise_for_status().json(), {"vectors_written": 1, "index": ready})
-        forced = await self.client.post(path + "/reindex?force=true", headers=A)
-        self.assertEqual(forced.raise_for_status().json(), {"vectors_written": 2, "index": ready})
-        self.assertEqual((await self.client.get(path + "/chunks", headers=A)).json(), chunks)
+        repaired = await self.build(path, force=False)
+        self.assertEqual((repaired["vectors_written"], repaired["revision"]), (1, ready["revision"]))
+        forced = await self.build(path)
+        self.assertEqual((forced["vectors_written"], forced["revision"]), (2, ready["revision"] + 1))
+        old = chunks[0]
+        chunks = (await self.client.get(path + "/chunks", headers=A)).json()
+        self.assertNotEqual(chunks[0]["id"], old["id"])
+        citation = await self.client.get(path + "/citations/" + old["id"], headers=A)
+        self.assertEqual(citation.raise_for_status().json(), old)
 
         search = f"/knowledge-bases/{self.base}/search"
         for mode in ("keyword", "vector", "hybrid"):
@@ -91,13 +104,15 @@ class DocumentIndexTests(APITestCase):
             db.execute("UPDATE documents SET chunk_version=NULL WHERE id=%s", (uploaded.json()["id"],))
         self.assertEqual((await self.client.get(path + "/index", headers=A)).json()["state"], "needs_chunks")
         with patch("docqa.services.documents.parse_text", side_effect=AssertionError("重复解码")):
-            result = (await self.client.post(path + "/reindex", headers=A)).raise_for_status().json()
-        self.assertEqual((result["index"]["state"], result["index"]["keyword_chunks"], result["vectors_written"]),
+            result = await self.build(path)
+        status = (await self.client.get(path + "/index", headers=A)).json()
+        self.assertEqual((status["state"], status["keyword_chunks"], result["vectors_written"]),
                          ("ready", 1, 1))
         blank = (await self.upload("空白.txt", b"\n ")).headers["location"]
         with patch("docqa.services.indexing.local_encoder", side_effect=AssertionError("空文档无需模型")):
-            result = (await self.client.post(blank + "/reindex?force=true", headers=A)).raise_for_status().json()
-            self.assertEqual((result["index"]["state"], result["vectors_written"]), ("empty", 0))
+            result = await self.build(blank)
+            status = (await self.client.get(blank + "/index", headers=A)).json()
+            self.assertEqual((status["state"], result["vectors_written"]), ("empty", 0))
         for name, data, state, status in (("提纲.md", b"# notes", "unsupported", 415),
                                           ("损坏.pdf", b"%PDF-broken", "needs_parse", 409)):
             file = (await self.upload(name, data)).headers["location"]
@@ -107,7 +122,8 @@ class DocumentIndexTests(APITestCase):
     async def test_old_index_remains_readable_during_a_failed_forced_rebuild(self):
         response = await self.upload("步骤.txt", "步骤一 准备\n检查电源。\n步骤二 测量\n记录电压。".encode())
         path = response.headers["location"]
-        previous = (await self.client.post(path + "/reindex", headers=A)).raise_for_status().json()["index"]
+        await self.build(path, force=False)
+        previous = (await self.client.get(path + "/index", headers=A)).json()
         chunks = (await self.client.get(path + "/chunks", headers=A)).json()
         encoder = local_encoder()
         encode = encoder.encode
@@ -125,18 +141,27 @@ class DocumentIndexTests(APITestCase):
             return encode(texts)
 
         with patch("docqa.services.indexing.BATCH_SIZE", 1), patch.object(encoder, "encode", side_effect=fail_second_batch):
-            build = asyncio.create_task(self.client.post(path + "/reindex?force=true", headers=A))
+            accepted = await self.client.post(path + "/reindex", headers=A)
+            job_id = accepted.raise_for_status().json()["id"]
+            build = asyncio.create_task(self.finish_job(job_id))
             try:
                 self.assertTrue(await asyncio.to_thread(paused.wait, 10))
                 self.assertEqual((await self.client.get(path + "/index", headers=A)).json(), previous)
+                running = (await self.client.get(f"/jobs/{job_id}", headers=A)).json()
+                self.assertEqual((running["status"], running["stage"], running["attempts"]), ("running", "indexing", 1))
+                self.assertGreater(running["progress"], 65)
                 search = f"/knowledge-bases/{self.base}/search"
-                for mode in ("keyword", "vector"):
+                for mode in ("keyword", "vector", "hybrid"):
                     response = await self.client.post(search, headers=A, json={"query": "步骤二 电压", "mode": mode})
                     self.assertEqual(response.raise_for_status().json()[0]["chunk_id"], chunks[1]["id"])
             finally:
                 resume.set()
                 failed = await build
-            self.assertEqual(failed.status_code, 503)
+            self.assertEqual((failed["status"], failed["error"]), ("failed", "测试第二批写入失败"))
         self.assertEqual((await self.client.get(path + "/index", headers=A)).json(), previous)
-        retry = (await self.client.post(path + "/reindex?force=true", headers=A)).raise_for_status().json()
-        self.assertEqual(retry, {"vectors_written": 2, "index": previous})
+        retry = await self.client.post(f"/jobs/{job_id}/retry", headers=A)
+        self.assertEqual(retry.status_code, 202)
+        succeeded = await self.finish_job(job_id)
+        self.assertEqual((succeeded["status"], succeeded["attempts"], succeeded["revision"]),
+                         ("succeeded", 2, previous["revision"] + 1))
+        self.assertEqual((await self.client.post(f"/jobs/{job_id}/retry", headers=A)).status_code, 409)

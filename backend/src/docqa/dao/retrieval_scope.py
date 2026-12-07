@@ -16,7 +16,7 @@ def scoped_chunks(base_id: UUID, owner: str, *columns, identifiers: tuple[str, .
     chunks = DocumentChunk
     query = (select(*columns).select_from(chunks).join(Document, Document.id == chunks.document_id)
              .join(KnowledgeBase, KnowledgeBase.id == Document.knowledge_base_id)
-             .where(KnowledgeBase.id == base_id, KnowledgeBase.owner_id == owner, Document.parse_status == "parsed"))
+             .where(KnowledgeBase.id == base_id, KnowledgeBase.owner_id == owner, chunks.revision == Document.revision, Document.parse_status == "parsed"))
     codes = [value for value in identifiers if value.isascii()]
     if codes:
         query = query.where(chunks.keyword_terms.contains(codes))

@@ -9,7 +9,7 @@ from zipfile import BadZipFile, ZipFile
 import olefile
 
 from docqa.documents.errors import InvalidDocument, UnsupportedFormat
-from docqa.documents.parsers.text import ParsedText, parse_text
+from docqa.documents.parsers.text import decode_text
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MEDIA_TYPES = {
@@ -38,8 +38,8 @@ def suffix(name: str) -> str:
     return PurePosixPath(name).suffix.lower()
 
 
-def validate_content(name: str, content: bytes, encoding: str | None = None) -> ParsedText | None:
-    """校验上传内容，TXT 同时返回解析结果，供入库时复用。"""
+def validate_content(name: str, content: bytes, encoding: str | None = None) -> str | None:
+    """校验上传内容，TXT 返回校验通过的编码，供后台解析原件。"""
     if not content:
         raise InvalidDocument("不能上传空文件")
     ext = suffix(name)
@@ -60,8 +60,8 @@ def validate_content(name: str, content: bytes, encoding: str | None = None) -> 
         except (OSError, ValueError, StructError):
             valid = False
     else:
-        parsed = parse_text(content, encoding)
-        return parsed if ext == ".txt" else None
+        codec, _ = decode_text(content, encoding)
+        return codec if ext == ".txt" else None
     if not valid:
         raise UnsupportedFormat("文件内容与扩展名不符或格式无法识别")
     return None

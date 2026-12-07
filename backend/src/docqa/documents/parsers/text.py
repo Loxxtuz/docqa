@@ -46,7 +46,7 @@ def matches_encoding(requested: str, actual: str) -> bool:
     return requested == actual or (requested in ("utf-16", "utf-32") and actual.startswith(requested + "-"))
 
 
-def parse_text(content: bytes, encoding: str | None = None) -> ParsedText:
+def decode_text(content: bytes, encoding: str | None = None) -> tuple[str, str]:
     requested = canonical_encoding(encoding) if encoding is not None else None
     candidates = (requested,) if requested else ("utf-8", "gb18030")
     bom_length = 0
@@ -69,11 +69,16 @@ def parse_text(content: bytes, encoding: str | None = None) -> ParsedText:
         invalid = INVALID_CONTROL.search(text)
         if invalid:
             raise UnsupportedFormat(f"解码结果含无效控制字符 U+{ord(invalid[0]):04X}，字符偏移为 {invalid.start()}")
-        # 先处理双字符换行，防止 Windows 文件多出空行。保留制表符、换页符及正文内部的 BOM。
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-        text = text.replace("\u0085", "\n").replace("\u2028", "\n").replace("\u2029", "\n")
-        return ParsedText(codec, text)
+        return codec, text
     raise UnsupportedFormat("无法按 UTF-8 或 GB18030 解码，请核对原件并指定编码")
+
+
+def parse_text(content: bytes, encoding: str | None = None) -> ParsedText:
+    codec, text = decode_text(content, encoding)
+    # 先处理双字符换行，防止 Windows 文件多出空行。保留制表符、换页符及正文内部的 BOM。
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\u0085", "\n").replace("\u2028", "\n").replace("\u2029", "\n")
+    return ParsedText(codec, text)
 
 
 class TextLine(BaseModel):

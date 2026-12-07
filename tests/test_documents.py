@@ -52,12 +52,12 @@ class DocumentAPITests(APITestCase):
         self.assertEqual((await self.client.get(path, headers=A)).json()["filename"], "notes.txt")
         self.assertEqual((await self.client.get(path + "/download", headers=A)).content, content)
         self.assertEqual((await self.client.get(path + "/text", headers=A)).status_code, 404)
-        parsed = await self.client.post(path + "/parse", headers=A)
-        self.assertEqual(parsed.json()["parse_status"], "parsed")
+        parsed = await self.parse(path)
+        self.assertEqual(parsed["status"], "succeeded")
         preview = (await self.client.get(path + "/text", headers=A)).json()
         self.assertEqual(preview["lines"][0]["text"], "course notes")
         with patch("docqa.services.documents.parse_text", side_effect=AssertionError("重复解析原件")):
-            self.assertEqual((await self.client.post(path + "/parse", headers=A)).json(), parsed.json())
+            self.assertEqual((await self.parse(path))["revision"], parsed["revision"])
         self.assertEqual((await self.client.get("/health/ready")).status_code, 200)
 
     async def test_txt_upload_encodings_and_line_positions(self):
@@ -70,8 +70,8 @@ class DocumentAPITests(APITestCase):
                 response = await self.upload("通知.TXT", content)
                 self.assertEqual(response.status_code, 201, response.text)
                 path = response.headers["location"]
-                self.assertEqual(response.json()["parse_status"], "parsed")
-                self.assertIsNone(response.json()["page_count"])
+                self.assertEqual((await self.metadata(response))["parse_status"], "parsed")
+                self.assertIsNone((await self.metadata(response))["page_count"])
                 preview = await self.client.get(path + "/text?offset=1&limit=2", headers=A)
                 self.assertEqual(preview.json(), {
                     "encoding": encoding, "line_count": 4, "lines": [
@@ -85,7 +85,7 @@ class DocumentAPITests(APITestCase):
     async def test_txt_blank_content_access_and_deletion(self):
         for data, expected_count in ((b"\r\n\t \r", 2), (codecs.BOM_UTF8, 0)):
             response = await self.upload("空白.txt", data)
-            self.assertEqual(response.json()["parse_status"], "no_text")
+            self.assertEqual((await self.metadata(response))["parse_status"], "no_text")
             path = response.headers["location"]
             preview = (await self.client.get(path + "/text", headers=A)).json()
             self.assertEqual(preview["line_count"], expected_count)
@@ -105,6 +105,7 @@ class DocumentAPITests(APITestCase):
             "file": ("教務.txt", content, 'text/plain; charset="Big5"'),
         })
         self.assertEqual(upload.status_code, 201, upload.text)
+        await self.finish_upload(upload)
         path = upload.headers["location"]
 
         async def preview():
@@ -117,18 +118,18 @@ class DocumentAPITests(APITestCase):
         default = await self.upload("另一份.txt", content)
         path = default.headers["location"]
         self.assertEqual(await preview(), ("gb18030", "揭祘"))
-        repair = await self.client.post(path + "/parse?encoding=big5", headers=A)
-        self.assertEqual(repair.status_code, 200)
-        self.assertEqual(repair.json()["id"], default.json()["id"])
+        repair = await self.parse(path, encoding="big5")
+        self.assertEqual(repair["status"], "succeeded")
+        self.assertEqual(repair["document_id"], default.json()["id"])
         self.assertEqual(await preview(), ("big5", "課程"))
-        bad = await self.client.post(path + "/parse?encoding=utf-8", headers=A)
-        self.assertEqual(bad.status_code, 415)
-        self.assertIn("字节偏移为 0", bad.json()["detail"])
+        bad = await self.parse(path, encoding="utf-8")
+        self.assertEqual(bad["status"], "failed")
+        self.assertIn("字节偏移为 0", bad["error"])
         self.assertEqual(await preview(), ("big5", "課程"))
         self.assertEqual((await self.client.get(path + "/download", headers=A)).content, content)
         self.assertEqual((await self.client.post(path + "/parse?encoding=gbk", headers=B)).status_code, 404)
         with patch("docqa.services.documents.parse_text", side_effect=AssertionError("重复执行解码")):
-            self.assertEqual((await self.client.post(path + "/parse", headers=A)).status_code, 200)
+            self.assertEqual((await self.parse(path))["status"], "succeeded")
 
     async def test_txt_bomless_import_bom_conflicts_and_retries(self):
         content = "中午".encode("utf-16-le")
@@ -136,13 +137,14 @@ class DocumentAPITests(APITestCase):
         headers = {**A, "Idempotency-Key": "txt-encoding"}
         first = await self.client.post(self.files, params={"encoding": "UTF_16LE"}, headers=headers, files=files)
         self.assertEqual(first.status_code, 201, first.text)
+        await self.finish_upload(first)
         path = first.headers["location"]
         data = (await self.client.get(path + "/text", headers=A)).json()
         self.assertEqual((data["encoding"], data["lines"][0]["text"]), ("utf-16-le", "中午"))
-        with patch("docqa.documents.formats.parse_text", side_effect=AssertionError("重复解码上传内容")):
+        with patch("docqa.documents.formats.decode_text", side_effect=AssertionError("重复解码上传内容")):
             retry = await self.client.post(self.files, params={"encoding": "utf-16-le"}, headers=headers, files=files)
             self.assertEqual(retry.status_code, 200)
-            self.assertEqual(retry.json(), first.json())
+            self.assertEqual(retry.json()["job_id"], first.json()["job_id"])
         for raw, encoding, reason in (
             (codecs.BOM_UTF8 + b"ok", "big5", "BOM 不一致"),
             (content, "utf-16", "缺少 BOM"),
@@ -167,7 +169,9 @@ class DocumentAPITests(APITestCase):
             db.execute("UPDATE document_texts SET text = %s, line_count = 2 WHERE document_id = %s",
                        (original.replace("\r\n", "\n"), uploaded.json()["id"]))
         results = await asyncio.gather(*(self.client.post(path + "/parse", headers=A) for _ in range(2)))
-        self.assertTrue(all(r.status_code == 200 and r.json()["parser_version"] == 2 for r in results))
+        self.assertEqual({r.status_code for r in results}, {202})
+        self.assertEqual(results[0].json()["id"], results[1].json()["id"])
+        self.assertEqual((await self.finish_job(results[0].json()["id"]))["status"], "succeeded")
         data = (await self.client.get(path + "/text", headers=A)).json()
         self.assertEqual(data["line_count"], 5)
         normalized = "甲\n乙\n\n😀\t \n末\ufeff行\f。"
@@ -210,7 +214,7 @@ class DocumentAPITests(APITestCase):
             self.assertEqual(info["sha256"], sha256(content).hexdigest())
             self.assertEqual(info["size_bytes"], len(content))
             path = uploaded.headers["location"]
-            self.assertEqual((await self.client.get(path, headers=A)).json(), info)
+            self.assertEqual((await self.metadata(uploaded))["sha256"], info["sha256"])
             rename = await self.client.patch(path, json={"filename": "新版" + ext}, headers=A)
             self.assertEqual(rename.json()["filename"], "新版" + ext)
             download = await self.client.get(path + "/download", headers=A)
@@ -232,9 +236,9 @@ class DocumentAPITests(APITestCase):
         headers = {**A, "Idempotency-Key": "pdf-pages"}
         first, retry = await asyncio.gather(*(self.upload("实验手册.PDF", content.getvalue(), headers) for _ in range(2)))
         self.assertEqual({first.status_code, retry.status_code}, {201, 200})
-        self.assertEqual(first.json(), retry.json())
-        self.assertEqual(first.json()["parse_status"], "parsed")
-        self.assertEqual(first.json()["page_count"], 3)
+        self.assertEqual(first.json()["job_id"], retry.json()["job_id"])
+        self.assertEqual((await self.metadata(first))["parse_status"], "parsed")
+        self.assertEqual((await self.metadata(first))["page_count"], 3)
         path = first.headers["location"]
         pages = (await self.client.get(path + "/pages", headers=A)).json()
         self.assertEqual([p["page_number"] for p in pages], [1, 2, 3])
@@ -254,7 +258,7 @@ class DocumentAPITests(APITestCase):
 
     async def test_image_only_encrypted_and_broken_pdf(self):
         scanned = await self.upload("扫描件.pdf", (ROOT / "tests/fixtures/image-only.pdf").read_bytes())
-        self.assertEqual(scanned.json()["parse_status"], "parsed")
+        self.assertEqual((await self.metadata(scanned))["parse_status"], "parsed")
         pages = await self.client.get(scanned.headers["location"] + "/pages", headers=A)
         self.assertEqual(pages.json()[0]["text"], "Scanned lab notes")
         self.assertEqual(pages.json()[0]["blocks"][0]["kind"], "ocr")
@@ -263,7 +267,8 @@ class DocumentAPITests(APITestCase):
                        (scanned.json()["id"],))
             db.execute("UPDATE document_pages SET text = '', blocks = '[]' WHERE document_id = %s",
                        (scanned.json()["id"],))
-        upgrade = await self.client.post(scanned.headers["location"] + "/parse", headers=A)
+        await self.parse(scanned.headers["location"])
+        upgrade = await self.client.get(scanned.headers["location"], headers=A)
         self.assertEqual(upgrade.json()["parse_status"], "parsed")
         self.assertEqual(upgrade.json()["parser_version"], PARSER_VERSION)
         encrypted = PdfWriter()
@@ -271,7 +276,7 @@ class DocumentAPITests(APITestCase):
         blank = BytesIO()
         encrypted.write(blank)
         blank_upload = await self.upload("空白.pdf", blank.getvalue())
-        self.assertEqual(blank_upload.json()["parse_status"], "no_text")
+        self.assertEqual((await self.metadata(blank_upload))["parse_status"], "no_text")
         self.assertEqual((await self.client.get(blank_upload.headers["location"] + "/chunks", headers=A)).json(), [])
         encrypted.encrypt("test-password", algorithm="RC4-128")
         content = BytesIO()
@@ -279,7 +284,7 @@ class DocumentAPITests(APITestCase):
         for data, message in ((content.getvalue(), "加密"), (b"%PDF-1.4\n%%EOF", "文件结构")):
             upload = await self.upload("打不开.pdf", data)
             self.assertEqual(upload.status_code, 201)
-            info = upload.json()
+            info = await self.metadata(upload)
             self.assertEqual(info["parse_status"], "failed")
             self.assertIn(message, info["parse_error"])
             self.assertIsNone(info["page_count"])
@@ -304,20 +309,20 @@ class DocumentAPITests(APITestCase):
         path = f"/documents/{document_id}"
         self.assertEqual((await self.client.get(path, headers=A)).json()["parse_status"], "not_parsed")
         with patch("docqa.services.documents.extract_pages", side_effect=PdfParseError("无法提取 PDF 第 2 页")):
-            failure = await self.client.post(path + "/parse", headers=A)
+            await self.parse(path)
+            failure = await self.client.get(path, headers=A)
         self.assertEqual(failure.json()["parse_status"], "failed")
         self.assertIn("第 2 页", failure.json()["parse_error"])
         self.assertEqual((await self.client.get(path + "/pages", headers=A)).json(), [])
         results = await asyncio.gather(*(self.client.post(path + "/parse", headers=A) for _ in range(2)))
         for result in results:
-            self.assertEqual(result.json()["parse_status"], "parsed")
-            self.assertIsNone(result.json()["parse_error"])
+            self.assertEqual((await self.finish_job(result.json()["id"]))["status"], "succeeded")
         pages = (await self.client.get(path + "/pages", headers=A)).json()
         self.assertEqual([p["page_number"] for p in pages], [1, 2])
 
     async def test_pdf_layouts_and_chinese_ocr(self):
         uploaded = await self.upload("版面样例.pdf", (ROOT / "tests/fixtures/pdf-layouts.pdf").read_bytes())
-        self.assertEqual(uploaded.json()["parser_version"], PARSER_VERSION, uploaded.text)
+        self.assertEqual((await self.metadata(uploaded))["parser_version"], PARSER_VERSION, uploaded.text)
         path = uploaded.headers["location"]
         pages = (await self.client.get(path + "/pages", headers=A)).json()
         self.assertEqual([p["page_number"] for p in pages], [1, 2, 3, 4, 5])
@@ -343,7 +348,7 @@ class DocumentAPITests(APITestCase):
                 self.assertTrue(0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1)
 
         chunks = (await self.client.get(path + "/chunks", headers=A)).json()
-        self.assertEqual(uploaded.json()["chunk_version"], CHUNK_VERSION)
+        self.assertEqual((await self.metadata(uploaded))["chunk_version"], CHUNK_VERSION)
         self.assertEqual([c["chunk_number"] for c in chunks], list(range(1, len(chunks) + 1)))
         self.assertEqual([c["text"] for c in chunks[:4]], pages[0]["text"].splitlines())
         rows = [c for c in chunks if c["kind"] == "table"]
@@ -381,13 +386,14 @@ class DocumentAPITests(APITestCase):
                        (document_id,))
             db.execute("UPDATE documents SET chunk_version = 1 WHERE id = %s", (document_id,))
         with patch("docqa.services.documents.extract_pages", side_effect=AssertionError("重复解析原件")):
+            await self.parse(path)
             responses = await asyncio.gather(*(self.client.get(path + "/chunks", headers=A) for _ in range(3)))
             original = responses[0].json()
             self.assertTrue(original)
             self.assertTrue(all(c["context"] and c["text"] != "旧版片段" for c in original))
             self.assertTrue(all(r.status_code == 200 and r.json() == original for r in responses))
-            parsed = await self.client.post(path + "/parse", headers=A)
-            self.assertEqual(parsed.json()["chunk_version"], CHUNK_VERSION)
+            await self.parse(path)
+            self.assertEqual((await self.metadata(uploaded))["chunk_version"], CHUNK_VERSION)
             self.assertEqual((await self.client.get(path + "/chunks", headers=A)).json(), original)
         self.assertEqual((await self.client.delete(path, headers=A)).status_code, 204)
         self.assertEqual((await self.client.get(path + "/chunks", headers=A)).status_code, 404)
@@ -403,16 +409,19 @@ class DocumentAPITests(APITestCase):
             db.execute("UPDATE document_pages SET blocks = '[]' WHERE document_id = %s", (file.json()["id"],))
         before = (await self.client.get(path + "/pages", headers=A)).json()
         with patch("docqa.services.documents.extract_pages", side_effect=PdfParseError("解析失败")):
-            failed = (await self.client.post(path + "/parse", headers=A)).json()
+            await self.parse(path)
+            failed = await self.metadata(file)
         self.assertEqual(failed["parse_status"], "parsed")
         self.assertIsNone(failed["parser_version"])
         self.assertEqual(failed["parse_error"], "解析失败")
         self.assertEqual((await self.client.get(path + "/pages", headers=A)).json(), before)
-        upgraded = (await self.client.post(path + "/parse", headers=A)).json()
+        await self.parse(path)
+        upgraded = await self.metadata(file)
         self.assertEqual(upgraded["parser_version"], PARSER_VERSION)
         self.assertIsNone(upgraded["parse_error"])
         with patch("docqa.services.documents.extract_pages", side_effect=AssertionError("重复执行解析")):
-            self.assertEqual((await self.client.post(path + "/parse", headers=A)).json(), upgraded)
+            await self.parse(path)
+            self.assertEqual(await self.metadata(file), upgraded)
         after = (await self.client.get(path + "/pages", headers=A)).json()
         self.assertEqual(len(after), len(before))
         self.assertTrue(all(page["blocks"] for page in after))

@@ -39,7 +39,7 @@ class SearchDAO:
             return []
         chunks = DocumentChunk
         statement = scoped_chunks(base_id, self.owner, chunks.id, chunks.document_id, Document.filename,
-                                  chunks.chunk_number, chunks.kind, chunks.text, chunks.sources, chunks.context)
+                                  chunks.revision, chunks.chunk_number, chunks.kind, chunks.text, chunks.sources, chunks.context)
         statement = statement.where(chunks.id.in_([c["chunk_id"] for c in candidates]))
         payloads = {r["id"]: r for r in self.session.execute(statement).mappings()}
         hits = []

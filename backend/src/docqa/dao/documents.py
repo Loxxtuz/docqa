@@ -2,12 +2,13 @@ from collections.abc import Iterable, Iterator, Sequence
 from itertools import islice
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, delete, select
+from sqlalchemy import ColumnElement, delete, literal, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, undefer
 
 from docqa.dao.models import Document, DocumentChunk, DocumentPage, DocumentText, KnowledgeBase
 from docqa.documents.chunking import Chunk
+from docqa.documents.formats import MEDIA_TYPES
 from docqa.documents.parsers.pdf import ParsedPage
 from docqa.documents.parsers.text import ParsedText
 
@@ -54,7 +55,7 @@ class DocumentDAO:
 
     def find_upload(self, base: KnowledgeBase, key: str) -> Document | None:
         query = select(Document).where(Document.knowledge_base_id == base.id, Document.upload_key == key)
-        return self.session.scalar(query.with_for_update(read=True))
+        return self.session.scalar(query)
 
     def list_documents(self, base: KnowledgeBase, limit: int, offset: int) -> Sequence[Document]:
         query = (
@@ -82,47 +83,66 @@ class DocumentDAO:
         statement = delete(Document).where(self._owned_document(document_id)).returning(Document.id)
         return self.session.scalar(statement) is not None
 
-    def save_text(self, document: Document, parsed: ParsedText) -> None:
-        values = {"encoding": parsed.encoding, "text": parsed.text, "line_count": parsed.line_count}
-        statement = insert(DocumentText).values(document_id=document.id, **values)
-        self.session.execute(statement.on_conflict_do_update(
-            index_elements=[DocumentText.document_id], set_={name: statement.excluded[name] for name in values},
-        ))
+    def advance_revision(self, document: Document, *, copy_source: bool = False) -> None:
+        previous = document.revision
+        document.revision += 1
+        if copy_source:
+            model = DocumentText if document.media_type == MEDIA_TYPES[".txt"] else DocumentPage
+            columns = [col for col in model.__table__.columns if col.name != "revision"]
+            source = select(*columns, literal(document.revision)).where(
+                model.document_id == document.id, model.revision == previous,
+            )
+            self.session.execute(insert(model).from_select([*columns, model.revision], source))
+
+    def insert_text(self, document: Document, parsed: ParsedText) -> None:
+        self.session.add(DocumentText(document_id=document.id, revision=document.revision, encoding=parsed.encoding,
+                                      text=parsed.text, line_count=parsed.line_count))
 
     def text_encoding(self, document: Document) -> str | None:
-        return self.session.scalar(select(DocumentText.encoding).where(DocumentText.document_id == document.id))
+        return self.session.scalar(select(DocumentText.encoding).where(
+            DocumentText.document_id == document.id, DocumentText.revision == document.revision,
+        ))
 
-    def get_text(self, document: Document) -> DocumentText | None:
-        return self.session.get(DocumentText, document.id)
+    def get_text(self, document: Document, revision: int | None = None) -> DocumentText | None:
+        return self.session.get(DocumentText, (document.id, revision if revision is not None else document.revision))
 
-    def replace_pages(self, document: Document, pages: list[ParsedPage]) -> None:
-        self.session.execute(delete(DocumentPage).where(DocumentPage.document_id == document.id))
+    def insert_pages(self, document: Document, pages: list[ParsedPage]) -> None:
         self.session.execute(insert(DocumentPage), [
-            {"document_id": document.id, "page_number": number, **page.model_dump(exclude_none=True)}
+            {"document_id": document.id, "revision": document.revision, "page_number": number,
+             **page.model_dump(exclude_none=True)}
             for number, page in enumerate(pages, start=1)
         ])
 
-    def list_pages(self, document: Document, limit: int, offset: int) -> Sequence[DocumentPage]:
+    def list_pages(self, document: Document, limit: int, offset: int,
+                   revision: int | None = None) -> Sequence[DocumentPage]:
+        version = document.revision if revision is None else revision
         query = (
-            select(DocumentPage).where(DocumentPage.document_id == document.id)
+            select(DocumentPage).where(DocumentPage.document_id == document.id, DocumentPage.revision == version)
             .order_by(DocumentPage.page_number).limit(limit).offset(offset)
         )
         return self.session.scalars(query).all()
 
     def parsed_pages(self, document: Document) -> Iterator[tuple[int, ParsedPage]]:
-        query = (select(DocumentPage).where(DocumentPage.document_id == document.id)
+        query = (select(DocumentPage).where(DocumentPage.document_id == document.id,
+                                            DocumentPage.revision == document.revision)
                  .order_by(DocumentPage.page_number))
         for page in self.session.scalars(query):
             yield page.page_number, ParsedPage.model_validate(page, from_attributes=True)
 
-    def replace_chunks(self, document: Document, chunks: Iterable[Chunk]) -> None:
-        self.session.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document.id))
-        rows = ({"document_id": document.id, "chunk_number": i, **chunk.model_dump(exclude_none=True)}
+    def insert_chunks(self, document: Document, chunks: Iterable[Chunk]) -> None:
+        rows = ({"document_id": document.id, "revision": document.revision, "chunk_number": i,
+                 **chunk.model_dump(exclude_none=True)}
                 for i, chunk in enumerate(chunks, 1))
         while batch := list(islice(rows, 500)):
             self.session.execute(insert(DocumentChunk), batch)
 
     def list_chunks(self, document: Document, limit: int, offset: int) -> Sequence[DocumentChunk]:
-        query = (select(DocumentChunk).where(DocumentChunk.document_id == document.id)
+        query = (select(DocumentChunk).where(DocumentChunk.document_id == document.id,
+                                             DocumentChunk.revision == document.revision)
                  .order_by(DocumentChunk.chunk_number).limit(limit).offset(offset))
         return self.session.scalars(query).all()
+
+    def citation(self, document: Document, chunk_id: UUID) -> DocumentChunk | None:
+        return self.session.scalar(select(DocumentChunk).where(
+            DocumentChunk.document_id == document.id, DocumentChunk.id == chunk_id,
+        ))

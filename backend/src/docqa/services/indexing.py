@@ -1,5 +1,6 @@
 """按库补建向量，按文档维护关键词和向量索引。"""
 
+from collections.abc import Callable
 from typing import Literal
 from uuid import UUID
 
@@ -17,6 +18,7 @@ class DocumentIndexStatus(BaseModel):
     document_id: UUID
     media_type: str
     parse_status: str
+    revision: int
     chunk_version: int | None
     model_key: str
     chunk_count: int
@@ -53,7 +55,8 @@ class IndexService:
             state = "ready"
         return DocumentIndexStatus(**row, state=state, model_key=MODEL_KEY)
 
-    def build_document(self, document_id: UUID, *, force: bool) -> IndexBuildResult:
+    def build_document(self, document_id: UUID, *, force: bool,
+                       on_batch: Callable[[int, int], None] | None = None) -> IndexBuildResult:
         document = self.documents.get_document(document_id, for_update=True)
         if document is None:
             raise ResourceNotFound("文档不存在")
@@ -61,12 +64,14 @@ class IndexService:
             raise UnsupportedFormat("当前支持为 TXT 和 PDF 建索引")
         if document.parse_status not in ("parsed", "no_text"):
             raise IndexNotReady("请先成功解析文档，再建立索引")
-        # 与整库补建使用同一把库锁，取得库锁后才修改片段和向量。
-        self.indexes.lock_base(document.knowledge_base_id)
-        if force and document.chunk_version == CHUNK_VERSIONS[document.media_type]:
-            self.indexes.reset_document(document)
-        ensure_chunks(self.documents, document)
-        written = self._write_missing(document.knowledge_base_id, document_id, reuse=not force)
+        # 新版本的片段只在本事务内可见。整库补建仍可能修改旧版本，
+        # 只有复用当前片段补建缺失向量时需要共用库锁。
+        if not force and document.chunk_version == CHUNK_VERSIONS[document.media_type]:
+            self.indexes.lock_base(document.knowledge_base_id)
+        ensure_chunks(self.documents, document, force=force)
+        count = self.status(document_id).chunk_count if on_batch else 0
+        written = self._write_missing(document.knowledge_base_id, document_id, reuse=not force,
+                                      on_batch=on_batch, total=count)
         return IndexBuildResult(index=self.status(document_id), vectors_written=written)
 
     def prepare_base(self, base_id: UUID) -> int:
@@ -82,12 +87,14 @@ class IndexService:
         return written
 
     def _write_missing(self, base_id: UUID, document_id: UUID | None = None, *,
-                       reuse: bool = True) -> int:
+                       reuse: bool = True, on_batch: Callable[[int, int], None] | None = None, total: int = 0) -> int:
         written = 0
         for batch in self.indexes.pending_batches(base_id, MODEL_KEY, BATCH_SIZE, document_id):
             inputs = [IndexInput.from_chunk(row.id, row.text, row.context) for row in batch]
             self._store_batch(base_id, inputs, reuse)
             written += len(batch)
+            if on_batch:
+                on_batch(written, total)
         return written
 
     def _store_batch(self, base_id: UUID, inputs: list[IndexInput], reuse: bool) -> None:

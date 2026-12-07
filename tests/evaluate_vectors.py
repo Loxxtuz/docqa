@@ -3,6 +3,9 @@
 import argparse
 import asyncio
 import json
+from uuid import UUID
+
+from docqa.workers.documents import run_one
 from pathlib import Path
 from time import perf_counter
 
@@ -21,7 +24,9 @@ async def evaluate(split, limit):
         for name in ("pdf-layouts.pdf", "lab-manual.pdf", "image-only.pdf"):
             result = await client.post(f"/knowledge-bases/{base}/documents", files={
                 "file": (name, (ROOT / "tests/fixtures" / name).read_bytes())})
-            assert result.raise_for_status().json()["parse_status"] == "parsed"
+            job_id = result.raise_for_status().json()["job_id"]
+            await asyncio.to_thread(run_one, UUID(job_id))
+            assert (await client.get(f"/jobs/{job_id}")).raise_for_status().json()["status"] == "succeeded"
         start = perf_counter()
         built = (await client.post(f"/knowledge-bases/{base}/vector-index")).raise_for_status().json()
         print("index", built, round((perf_counter() - start) * 1000), "ms")

@@ -16,7 +16,7 @@ class SearchAPITests(APITestCase):
 
         pdf = (ROOT / "tests/fixtures/pdf-layouts.pdf").read_bytes()
         other = (await self.client.post("/knowledge-bases", headers=A, json={"name": "另一门课"})).json()["id"]
-        await self.client.post(f"/knowledge-bases/{other}/documents", headers=A, files={"file": ("同名.pdf", pdf)})
+        await self.finish_upload(await self.client.post(f"/knowledge-bases/{other}/documents", headers=A, files={"file": ("同名.pdf", pdf)}))
         uploaded = await self.upload("同名.pdf", pdf)
         path = uploaded.headers["location"]
         hits = await search("数据结构 学分")
@@ -61,7 +61,7 @@ class SearchAPITests(APITestCase):
     async def test_questions_against_three_pdfs(self):
         for name in ("pdf-layouts.pdf", "lab-manual.pdf", "image-only.pdf"):
             uploaded = await self.upload(name, (ROOT / "tests/fixtures" / name).read_bytes())
-            self.assertEqual(uploaded.json()["parse_status"], "parsed", name)
+            self.assertEqual((await self.metadata(uploaded))["parse_status"], "parsed", name)
         # 目标用文件、物理页和原文摘录标注，避免只检查结果数量。
         cases = [
             ("数据结构 学分", "pdf-layouts.pdf", 2, "数据结构\t3.5\t56"),

@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import LargeBinary, and_, column, delete, func, or_, select, true, update, values
+from sqlalchemy import LargeBinary, and_, column, func, or_, select, true, values
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -63,20 +63,11 @@ class IndexDAO:
         vectors = ChunkEmbedding
         # 一个查询读取同一快照，空文档与还没有向量的片段也要计入。
         statement = (select(Document.id.label("document_id"), Document.parse_status, Document.media_type,
-                            Document.chunk_version, func.count(chunks.id).label("chunk_count"),
+                            Document.revision, Document.chunk_version, func.count(chunks.id).label("chunk_count"),
                             func.count(chunks.id).filter(func.cardinality(chunks.keyword_terms) > 0).label("keyword_chunks"),
                             func.count(vectors.chunk_id).label("vector_chunks"))
                      .select_from(Document).join(KnowledgeBase, KnowledgeBase.id == Document.knowledge_base_id)
-                     .outerjoin(chunks, chunks.document_id == Document.id)
+                     .outerjoin(chunks, and_(chunks.document_id == Document.id, chunks.revision == Document.revision))
                      .outerjoin(vectors, and_(vectors.chunk_id == chunks.id, vectors.model_key == model_key))
                      .where(Document.id == document_id, KnowledgeBase.owner_id == self.owner).group_by(Document.id))
         return self.session.execute(statement).mappings().one_or_none()
-
-    def reset_document(self, document: Document) -> None:
-        # 显式更新生成列依赖的正文，使 PostgreSQL 按当前规则重算词项，同时保留片段 ID。
-        ids = scoped_chunks(document.knowledge_base_id, self.owner, DocumentChunk.id).where(
-            DocumentChunk.document_id == document.id)
-        self.session.execute(update(DocumentChunk).where(DocumentChunk.id.in_(ids))
-                             .values(text=DocumentChunk.text).execution_options(synchronize_session=False))
-        self.session.execute(delete(ChunkEmbedding).where(ChunkEmbedding.chunk_id.in_(ids))
-                             .execution_options(synchronize_session=False))

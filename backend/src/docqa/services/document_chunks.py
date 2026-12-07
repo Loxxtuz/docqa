@@ -10,19 +10,20 @@ CHUNK_VERSIONS = {MEDIA_TYPES[".pdf"]: CHUNK_VERSION, MEDIA_TYPES[".txt"]: TEXT_
 
 
 def replace_text_chunks(dao: DocumentDAO, document: Document, text: str) -> None:
-    dao.replace_chunks(document, split_text(text))
+    dao.insert_chunks(document, split_text(text))
     document.chunk_version = TEXT_CHUNK_VERSION
 
 
-def ensure_chunks(dao: DocumentDAO, document: Document) -> None:
+def ensure_chunks(dao: DocumentDAO, document: Document, *, force: bool = False) -> None:
     """调用方持有文档行锁，仅在已有解析结果的分片版本过期时重建。"""
-    if document.chunk_version == CHUNK_VERSIONS[document.media_type] or document.parse_status not in ("parsed", "no_text"):
+    if not force and document.chunk_version == CHUNK_VERSIONS[document.media_type]:
         return
+    dao.advance_revision(document, copy_source=True)
     if document.media_type == MEDIA_TYPES[".txt"]:
         stored = dao.get_text(document)
         if stored is None:
             raise ResourceNotFound("尚无 TXT 正文可供分片")
         replace_text_chunks(dao, document, stored.text)
     else:
-        dao.replace_chunks(document, split_pdf(dao.parsed_pages(document)))
+        dao.insert_chunks(document, split_pdf(dao.parsed_pages(document)))
         document.chunk_version = CHUNK_VERSION

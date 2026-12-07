@@ -18,6 +18,7 @@ class SearchRequest(BaseModel):
 
 
 class SearchHit(Chunk):
+    revision: int
     chunk_id: UUID
     document_id: UUID
     filename: str

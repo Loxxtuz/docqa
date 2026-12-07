@@ -1,13 +1,14 @@
 """为 API 集成测试准备独立的 PostgreSQL schema 和测试账户。"""
 
 from contextlib import AsyncExitStack
+import asyncio
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
 import httpx
@@ -15,6 +16,7 @@ import psycopg
 from psycopg import sql
 
 from docqa.main import app
+from docqa.workers.documents import run_one
 
 ROOT = Path(__file__).resolve().parents[1]
 A = {"Authorization": "Bearer test-token-a"}
@@ -53,5 +55,29 @@ class APITestCase(unittest.IsolatedAsyncioTestCase):
         self.base = base.json()["id"]
         self.files = f"/knowledge-bases/{self.base}/documents"
 
-    async def upload(self, name, content, headers=A):
-        return await self.client.post(self.files, headers=headers, files={"file": (name, content)})
+    async def finish_job(self, job_id):
+        await asyncio.to_thread(run_one, UUID(job_id))
+        for _ in range(300):
+            response = await self.client.get(f"/jobs/{job_id}", headers=A)
+            job = response.raise_for_status().json()
+            if job["status"] in ("succeeded", "failed"):
+                return job
+            await asyncio.sleep(0.1)
+        self.fail(f"等待任务超时 {job_id}")
+
+    async def upload(self, name, content, headers=A, **kwargs):
+        response = await self.client.post(self.files, headers=headers, files={"file": (name, content)}, **kwargs)
+        await self.finish_upload(response)
+        return response
+
+    async def finish_upload(self, response):
+        if response.is_success and (job_id := response.json().get("job_id")):
+            return await self.finish_job(job_id)
+
+    async def metadata(self, uploaded):
+        return (await self.client.get(uploaded.headers["location"], headers=A)).raise_for_status().json()
+
+    async def parse(self, path, **params):
+        response = await self.client.post(path + "/parse", headers=A, params=params)
+        self.assertEqual(response.status_code, 202, response.text)
+        return await self.finish_job(response.json()["id"])

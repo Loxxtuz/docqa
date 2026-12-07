@@ -23,7 +23,7 @@ def benchmark():
         queries = []
         for base, size in zip(bases, (6000, 120), strict=True):
             doc = Document(knowledge_base_id=base.id, filename="synthetic", original_name="synthetic", content=b"x",
-                           size_bytes=1, sha256="0"*64, media_type="application/pdf", parse_status="parsed")
+                           size_bytes=1, sha256="0"*64, media_type="application/pdf", parse_status="parsed", revision=1)
             session.add(doc)
             session.flush()
             vectors = centers[np.arange(size) % len(centers)] + rng.normal(scale=0.35, size=(size, 512))

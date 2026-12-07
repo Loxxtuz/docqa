@@ -24,7 +24,7 @@ class VectorAPITests(APITestCase):
             self.assertEqual(response.raise_for_status().json(), {"indexed": written})
 
         other = (await self.client.post("/knowledge-bases", headers=A, json={"name": "别的课程"})).json()["id"]
-        await self.client.post(f"/knowledge-bases/{other}/documents", headers=A, files={"file": ("手册.pdf", data)})
+        await self.finish_upload(await self.client.post(f"/knowledge-bases/{other}/documents", headers=A, files={"file": ("手册.pdf", data)}))
         for mode in ("vector", "hybrid"):
             body = {"mode": mode, "query": "老师同意晚交，最迟哪天交上去"}
             result = (await self.client.post(prefix + "/search", headers=A, json=body)).raise_for_status().json()

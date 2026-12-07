@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends
 from sqlalchemy.orm import Session
@@ -9,9 +10,10 @@ from docqa.dao.documents import DocumentDAO
 from docqa.dao.indexes import IndexDAO
 from docqa.dao.search import SearchDAO
 from docqa.dao.vectors import VectorDAO
-from docqa.infrastructure.database import sessions
+from docqa.infrastructure.database import search_engine, sessions
 from docqa.services.documents import DocumentService
 from docqa.services.indexing import IndexService
+from docqa.services.jobs import JobService
 from docqa.services.search import SearchService
 
 
@@ -39,10 +41,24 @@ def index_service(session: Database) -> IndexService:
 Indexes = Annotated[IndexService, Depends(index_service)]
 
 
-def search_service(session: Database, indexing: Indexes) -> SearchService:
+def search_service() -> Iterator[SearchService]:
     owner = current_user()
-    return SearchService(DocumentDAO(session, owner), SearchDAO(session, owner), VectorDAO(session, owner),
-                         indexing.prepare_base)
+
+    def prepare_vectors(base_id: UUID) -> int:
+        with sessions.begin() as writer:
+            return IndexService(DocumentDAO(writer, owner), IndexDAO(writer, owner)).prepare_base(base_id)
+
+    # 两路召回和读取原文共用一个快照；补建向量在取得快照前提交。
+    with sessions(bind=search_engine) as reader:
+        yield SearchService(DocumentDAO(reader, owner), SearchDAO(reader, owner), VectorDAO(reader, owner),
+                            prepare_vectors)
 
 
 Search = Annotated[SearchService, Depends(search_service)]
+
+
+def job_service(session: Database) -> JobService:
+    return JobService(DocumentDAO(session, current_user()))
+
+
+Jobs = Annotated[JobService, Depends(job_service)]

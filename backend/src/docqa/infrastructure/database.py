@@ -11,6 +11,7 @@ engine = create_engine(
     "postgresql+psycopg://", connect_args={"connect_timeout": 3},
     pool_pre_ping=True, pool_timeout=3, hide_parameters=True,
 )
+search_engine = engine.execution_options(isolation_level="REPEATABLE READ")
 sessions = sessionmaker(engine, expire_on_commit=False)
 
 
