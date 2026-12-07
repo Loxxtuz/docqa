@@ -23,6 +23,7 @@ class SearchHit(PdfChunk):
     filename: str
     chunk_number: int
     score: float
+    rank: int
 
 
 @router.post("/knowledge-bases/{base_id}/search", response_model=list[SearchHit],

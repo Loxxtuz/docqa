@@ -1,22 +1,14 @@
 """通过 ASGI 接口和独立的 PostgreSQL schema 验证文档生命周期。"""
 
 import asyncio
-from contextlib import AsyncExitStack
 from hashlib import sha256
 from io import BytesIO
-import json
-import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 from uuid import uuid4
 from zipfile import ZipFile
 
-from dotenv import load_dotenv
 import httpx
 import psycopg
-from psycopg import sql
 from pypdf import PdfReader, PdfWriter
 from sqlalchemy import event, inspect
 from sqlalchemy.exc import OperationalError
@@ -28,9 +20,7 @@ from docqa.documents.parsers.pdf import PARSER_VERSION, PdfParseError
 from docqa.infrastructure.database import sessions
 from docqa.main import app
 
-ROOT = Path(__file__).resolve().parents[1]
-A = {"Authorization": "Bearer test-token-a"}
-B = {"Authorization": "Bearer test-token-b"}
+from api_case import A, B, ROOT, APITestCase
 
 
 def office_package(part: str) -> bytes:
@@ -41,41 +31,7 @@ def office_package(part: str) -> bytes:
     return data.getvalue()
 
 
-class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
-    @classmethod
-    def setUpClass(cls):
-        load_dotenv(ROOT / ".env")
-        schema = "docqa_test_" + uuid4().hex
-        admin = psycopg.connect(autocommit=True)
-        cls.addClassCleanup(admin.close)
-        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-        cls.addClassCleanup(admin.execute, sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
-        admin.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
-        for migration in sorted((ROOT / "backend/migrations").glob("*.sql")):
-            admin.execute(migration.read_text())
-        temp = TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        tokens = Path(temp.name) / "users.json"
-        tokens.write_text(json.dumps({"a": "test-token-a", "b": "test-token-b"}))
-        settings = patch.dict(os.environ, PGOPTIONS=f"-c search_path={schema}", DOCQA_TOKEN_FILE=str(tokens))
-        settings.start()
-        cls.addClassCleanup(settings.stop)
-
-    async def asyncSetUp(self):
-        stack = AsyncExitStack()
-        self.addAsyncCleanup(stack.aclose)
-        await stack.enter_async_context(app.router.lifespan_context(app))
-        self.client = await stack.enter_async_context(httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        ))
-        base = await self.client.post("/knowledge-bases", headers=A, json={"name": "实验课"})
-        self.assertEqual(base.status_code, 201, base.text)
-        self.base = base.json()["id"]
-        self.files = f"/knowledge-bases/{self.base}/documents"
-
-    async def upload(self, name, content, headers=A):
-        return await self.client.post(self.files, headers=headers, files={"file": (name, content)})
-
+class DocumentAPITests(APITestCase):
     async def test_existing_document_metadata_and_download(self):
         # 模拟 ORM 引入前已按原迁移写入的文档。
         document_id = uuid4()
@@ -414,53 +370,3 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
         chunked = await self.client.post(self.files, headers=headers, content=multipart_stream())
         self.assertEqual(chunked.status_code, 413)
         self.assertEqual((await self.client.get(self.files, headers=A)).json(), [])
-
-    async def test_keyword_search_pdf_lifecycle(self):
-        search_url = f"/knowledge-bases/{self.base}/search"
-
-        async def search(query, limit=5):
-            response = await self.client.post(search_url, headers=A, json={"query": query, "limit": limit})
-            self.assertEqual(response.status_code, 200, response.text)
-            return response.json()
-
-        pdf = (ROOT / "tests/fixtures/pdf-layouts.pdf").read_bytes()
-        other = (await self.client.post("/knowledge-bases", headers=A, json={"name": "另一门课"})).json()["id"]
-        await self.client.post(f"/knowledge-bases/{other}/documents", headers=A, files={"file": ("同名.pdf", pdf)})
-        uploaded = await self.upload("同名.pdf", pdf)
-        path = uploaded.headers["location"]
-        hits = await search("数据结构 学分")
-        self.assertEqual(len(hits), 1)
-        hit = hits[0]
-        self.assertEqual((hit["document_id"], hit["filename"]), (uploaded.json()["id"], "同名.pdf"))
-        self.assertIn("数据结构\t3.5\t56", hit["text"])
-        self.assertEqual((hit["sources"][0]["page_number"], hit["sources"][0]["row_number"]), (2, 2))
-        self.assertEqual(hit["context"][-1]["text"], "培养方案课程表")
-        self.assertEqual(len(await search("培养方案课程表")), 2)
-        self.assertEqual(len(await search("学分", 1)), 1)
-        self.assertEqual(await search("天文学望远镜"), [])
-        self.assertEqual(await search("？！"), [])
-        body = {"query": "学分"}
-        self.assertEqual((await self.client.post(search_url, headers=B, json=body)).status_code, 404)
-        self.assertEqual((await self.client.post(search_url, json=body)).status_code, 401)
-        self.assertEqual((await self.client.post(search_url, headers=A, json={"query": " "})).status_code, 422)
-        await self.client.patch(path, headers=A, json={"filename": "新名称.pdf"})
-        self.assertEqual((await search("数据结构"))[0]["filename"], "新名称.pdf")
-        await self.client.delete(path, headers=A)
-        self.assertEqual(await search("数据结构"), [])
-
-    async def test_keyword_search_manual_and_historical_chunks(self):
-        url = f"/knowledge-bases/{self.base}/search"
-        doc = (await self.upload("手册.pdf", (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes())).json()
-        hits = (await self.client.post(url, headers=A, json={"query": "实验一 延期"})).json()
-        self.assertIn("下周一补交", hits[0]["text"])
-        self.assertEqual(hits[0]["sources"][-1]["page_number"], 2)
-        # 模拟历史片段，验证迁移会为旧行补索引，且后续修改自动生效。
-        with psycopg.connect() as db:
-            db.execute("DROP INDEX document_chunks_keyword_gin")
-            db.execute("ALTER TABLE document_chunks DROP COLUMN keyword_terms")
-            db.execute("UPDATE document_chunks SET text = '课程 CS-101' WHERE id = %s", (hits[0]["chunk_id"],))
-            db.execute((ROOT / "backend/migrations/007_pdf_keyword_search.sql").read_text())
-        for query in ("CS-101", "ｃｓ－１０１"):
-            records = (await self.client.post(url, headers=A, json={"query": query})).json()
-            self.assertEqual([r["document_id"] for r in records], [doc["id"]])
-        self.assertEqual((await self.client.post(url, headers=A, json={"query": "CS-10"})).json(), [])
