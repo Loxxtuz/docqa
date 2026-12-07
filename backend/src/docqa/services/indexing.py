@@ -9,6 +9,7 @@ from docqa.dao.documents import DocumentDAO
 from docqa.dao.indexes import IndexDAO
 from docqa.documents.errors import IndexNotReady, ResourceNotFound, UnsupportedFormat
 from docqa.retrieval.embeddings import BATCH_SIZE, MODEL_KEY, local_encoder
+from docqa.retrieval.index_inputs import IndexInput
 from docqa.services.document_chunks import CHUNK_VERSIONS, ensure_chunks
 
 
@@ -65,27 +66,36 @@ class IndexService:
         if force and document.chunk_version == CHUNK_VERSIONS[document.media_type]:
             self.indexes.reset_document(document)
         ensure_chunks(self.documents, document)
-        written = self._write_missing(document.knowledge_base_id, document_id)
+        written = self._write_missing(document.knowledge_base_id, document_id, reuse=not force)
         return IndexBuildResult(index=self.status(document_id), vectors_written=written)
 
     def prepare_base(self, base_id: UUID) -> int:
         if self.documents.get_base(base_id) is None:
             raise ResourceNotFound("知识库不存在")
-        if not self.indexes.pending(base_id, MODEL_KEY, 1):
+        if not self.indexes.has_pending(base_id, MODEL_KEY):
             return 0
         self.indexes.lock_base(base_id)
-        return self._write_missing(base_id)
+        written = self._write_missing(base_id)
+        # 游标只看打开时的快照。整库构建期间新提交的片段在下一轮处理。
+        while self.indexes.has_pending(base_id, MODEL_KEY):
+            written += self._write_missing(base_id)
+        return written
 
-    def _write_missing(self, base_id: UUID, document_id: UUID | None = None) -> int:
+    def _write_missing(self, base_id: UUID, document_id: UUID | None = None, *,
+                       reuse: bool = True) -> int:
         written = 0
-        while batch := self.indexes.pending(base_id, MODEL_KEY, BATCH_SIZE, document_id=document_id, lock=True):
-            vectors = local_encoder().encode([index_text(row.text, row.context) for row in batch])
-            self.indexes.store([{"chunk_id": row.id, "model_key": MODEL_KEY, "embedding": vector}
-                                for row, vector in zip(batch, vectors, strict=True)])
+        for batch in self.indexes.pending_batches(base_id, MODEL_KEY, BATCH_SIZE, document_id):
+            inputs = [IndexInput.from_chunk(row.id, row.text, row.context) for row in batch]
+            self._store_batch(base_id, inputs, reuse)
             written += len(batch)
         return written
 
-
-def index_text(text: str, context: list[dict]) -> str:
-    labels = dict.fromkeys(item["text"] for item in context if item["text"] and item["text"] not in text)
-    return "\n".join([*labels, text])
+    def _store_batch(self, base_id: UUID, inputs: list[IndexInput], reuse: bool) -> None:
+        unique = {item.digest: item.text for item in inputs}
+        vectors = self.indexes.reusable_vectors(base_id, MODEL_KEY, list(unique)) if reuse else {}
+        missing = [digest for digest in unique if digest not in vectors]
+        if missing:
+            encoded = local_encoder().encode([unique[digest] for digest in missing])
+            vectors.update(zip(missing, encoded, strict=True))
+        self.indexes.store([{"chunk_id": item.chunk_id, "model_key": MODEL_KEY, "input_digest": item.digest,
+                             "embedding": vectors[item.digest]} for item in inputs])

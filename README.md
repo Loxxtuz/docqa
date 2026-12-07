@@ -23,6 +23,7 @@ docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER
 backend/.venv/bin/python scripts/setup_embedding_model.py
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/008_chunk_embeddings.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/009_vector_hnsw.sql
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/011_embedding_input_digest.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
@@ -37,7 +38,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 `/health/live` 返回 `{"status":"ok"}` 表示 API 可达。`/health/ready` 检查数据库连接、pgvector 和业务表，环境就绪时返回 `{"status":"ready"}`，未就绪时返回 HTTP 503。结束开发时，在 API 终端按 Ctrl+C，再执行 `docker compose stop db`。
 
-向量与混合检索的使用方式、模型文件和评测命令见[向量与混合检索](docs/向量与混合检索.md)。
+向量与混合检索的使用方式、模型文件和评测命令见[向量与混合检索](docs/向量与混合检索.md)。同一知识库内的重复内容可以复用向量，升级步骤与实测见[索引构建优化](docs/索引构建优化调研.md#本地实现与对照)。
 
 ## 文档上传与访问
 

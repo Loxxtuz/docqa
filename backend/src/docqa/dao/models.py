@@ -92,4 +92,5 @@ class ChunkEmbedding(Base):
 
     chunk_id: Mapped[UUID] = mapped_column(ForeignKey("document_chunks.id", ondelete="CASCADE"), primary_key=True)
     model_key: Mapped[str] = mapped_column(Text)
+    input_digest: Mapped[bytes | None]
     embedding = mapped_column(VECTOR(512), nullable=False)

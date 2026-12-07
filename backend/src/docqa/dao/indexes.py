@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import LargeBinary, and_, column, delete, func, or_, select, true, update, values
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -15,23 +15,41 @@ class IndexDAO:
         self.session = session
         self.owner = owner
 
-    def pending(self, base_id: UUID, model_key: str, limit: int, *, document_id: UUID | None = None, lock: bool = False):
+    def _pending(self, base_id: UUID, model_key: str, *columns):
         chunks = DocumentChunk
-        query = (scoped_chunks(base_id, self.owner, chunks.id, chunks.text, chunks.context)
-                 .outerjoin(ChunkEmbedding, ChunkEmbedding.chunk_id == chunks.id)
-                 .where(or_(ChunkEmbedding.chunk_id.is_(None), ChunkEmbedding.model_key != model_key))
-                 .order_by(chunks.id).limit(limit))
+        return (scoped_chunks(base_id, self.owner, *columns)
+                .outerjoin(ChunkEmbedding, ChunkEmbedding.chunk_id == chunks.id)
+                .where(or_(ChunkEmbedding.chunk_id.is_(None), ChunkEmbedding.model_key != model_key)))
+
+    def has_pending(self, base_id: UUID, model_key: str) -> bool:
+        return self.session.scalar(select(self._pending(base_id, model_key, DocumentChunk.id).exists()))
+
+    def pending_batches(self, base_id: UUID, model_key: str, size: int, document_id: UUID | None):
+        chunks = DocumentChunk
+        query = self._pending(base_id, model_key, chunks.id, chunks.text, chunks.context)
         if document_id is not None:
             query = query.where(chunks.document_id == document_id)
-        if lock:
-            query = query.with_for_update(of=chunks)
-        return self.session.execute(query).all()
+        query = query.order_by(chunks.id).with_for_update(of=chunks).execution_options(yield_per=size)
+        with self.session.execute(query) as result:
+            yield from result.partitions(size)
+
+    def reusable_vectors(self, base_id: UUID, model_key: str, digests: list[bytes]) -> dict:
+        vectors = ChunkEmbedding
+        requested = values(column("digest", LargeBinary), name="requested").data([(digest,) for digest in digests])
+        # 同一段模板可能出现很多次，每个摘要只取当前库的一条记录。
+        match = (scoped_chunks(base_id, self.owner, vectors.embedding)
+                 .join(vectors, vectors.chunk_id == DocumentChunk.id)
+                 .where(vectors.model_key == model_key, vectors.input_digest == requested.c.digest)
+                 .order_by(vectors.chunk_id).limit(1).correlate(requested).lateral())
+        query = select(requested.c.digest, match.c.embedding).select_from(requested.join(match, true()))
+        return dict(self.session.execute(query).all())
 
     def store(self, rows: list[dict]):
         statement = insert(ChunkEmbedding).values(rows)
         self.session.execute(statement.on_conflict_do_update(
             index_elements=[ChunkEmbedding.chunk_id],
-            set_={"embedding": statement.excluded.embedding, "model_key": statement.excluded.model_key},
+            set_={"embedding": statement.excluded.embedding, "model_key": statement.excluded.model_key,
+                  "input_digest": statement.excluded.input_digest},
         ))
 
     def lock_base(self, base_id: UUID):
