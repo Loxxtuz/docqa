@@ -2,7 +2,7 @@
 
 本项目面向课程资料、实验手册和校内政策文件。师生可以选择课程或项目后提问，根据答案中的引用回到原文核对。
 
-当前可以通过 FastAPI 创建私有知识库、上传和管理文档。上传 PDF 后会在同一次请求中提取文字层，并按原物理页码保存正文。OCR、分片和检索索引的计划见[后端实施 TODO](docs/后端实施TODO.md)。
+当前可以通过 FastAPI 创建私有知识库、上传和管理文档。PDF 上传时会提取原生文字，在图片区域执行本地中英文 OCR，按物理页码保存正文、表格和位置。[PDF 解析优化记录](docs/PDF解析优化记录.md) · [后端实施 TODO](docs/后端实施TODO.md)
 
 ## 启动本地开发环境
 
@@ -15,10 +15,11 @@ python3.11 scripts/init_env.py
 docker compose up -d --wait db
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/001_documents.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/002_pdf_pages.sql
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/003_pdf_layout.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-初始化脚本生成本地 `.env` 和 `data/auth-tokens.json`，重复运行会保留现有密码和令牌。已有知识库和文档表的环境需安装更新后的依赖、执行第二个迁移并重启 API。历史文档默认标记为 `not_parsed`。数据库默认使用本机端口 `55432`，文件保存在 `data/postgres/`。端口冲突时可调整 `.env` 中的 `PGPORT` 并重启数据库和 API。
+初始化脚本生成本地 `.env` 和 `data/auth-tokens.json`，重复运行会保留现有密码和令牌。升级时安装新的依赖，按编号执行尚未应用的迁移，再重启 API。数据库默认使用本机端口 `55432`，文件保存在 `data/postgres/`。端口冲突时可调整 `.env` 中的 `PGPORT` 并重启数据库和 API。
 
 在另一个终端检查服务，或用浏览器打开[本地接口文档](http://127.0.0.1:8000/docs)。
 
@@ -49,8 +50,8 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `POST /knowledge-bases/{id}/documents` | 上传并返回文件编号、文件名、所属库、大小、SHA-256、上传时间和状态 |
 | `GET /knowledge-bases/{id}/documents` | 分页列出文件，支持 `limit` 和 `offset` |
 | `GET /documents/{id}`、`GET /documents/{id}/download` | 查看元数据，或按当前文件名下载原始字节 |
-| `GET /documents/{id}/pages` | 按物理页码升序返回 PDF 正文，支持 `limit`、`offset` |
-| `POST /documents/{id}/parse` | 为历史 PDF 补解析或重试失败的解析。已有成功结果时直接返回文档详情 |
+| `GET /documents/{id}/pages` | 按物理页码升序返回正文和带坐标的 `blocks`，支持 `limit`、`offset` |
+| `POST /documents/{id}/parse` | 为旧 PDF 补解析、升级旧结果或重试失败的解析。当前版本已有成功结果时直接复用 |
 | `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |
 | `DELETE /documents/{id}` | 删除原件与元数据，成功返回 204 |
 
@@ -61,11 +62,13 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `parse_status` | 含义 |
 | --- | --- |
 | `parsed` | 至少一页有文字。每页都有 `page_number` 和 `text`，未提取到文字的页保留空字符串。 |
-| `no_text` | 所有页均未提取到文字。纯扫描件可出现此状态，此版本只读取已有文字层。 |
+| `no_text` | 所有页均未提取到文字，例如空白文档或识别不到文字的图片。 |
 | `failed` | 加密或无法解析等错误见 `parse_error`，原件可以下载，页面列表为空。 |
 | `not_parsed` | 旧文档尚未解析，或文件格式属于其他类型。 |
 
-文件状态 `status=uploaded` 表示原件已保存。通过上传格式检查的 PDF 即使解析失败，首次上传仍返回 201，调用方可根据 `parse_status` 展示结果。PDF 会在上传请求内完成提取，耗时随页数和内容复杂度增加。
+文件状态 `status=uploaded` 表示原件已保存。通过上传格式检查的 PDF 即使解析失败，首次上传仍返回 201。解析器第 2 版用 PyMuPDF 提取版面，RapidOCR 使用安装包自带模型在本机执行识别。上传仍会等待解析完成。对旧版成功结果调用补解析接口时，成功后原子替换页面并返回 `parser_version=2`，升级失败会保留旧页，原因可从 `parse_error` 查看。
+
+上传[五页版面样例](tests/fixtures/pdf-layouts.pdf)可以分别检查双栏、课程表、图文混排、中文扫描和空白页。每个块的 `kind` 为 `text`、`table` 或 `ocr`，`bbox` 是按显示页左上角计算的相对坐标 `[左, 上, 右, 下]`，取值 0 到 1。表格块提供 `rows`，OCR 块提供模型识别分数 `confidence`。识别为重复页眉或页脚的块带 `role`，仍可用于定位。历史页可先按原有的 `text` 展示。
 
 知识库和文件接口经应用内的路由网关处理。`@authenticated` 在读取表单前校验令牌，将用户 ID 存入请求级 `ContextVar`，请求结束后复位。每个用户只能访问自己的知识库和文件。令牌缺失或无效返回 401，文档不存在或属于其他用户均返回 404。令牌由本机文件管理，编辑后重启 API 生效。
 
@@ -85,7 +88,7 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m unittest discover -s tests -v
 | `backend/src/docqa/services/` | 知识库和文档业务规则，包括文件校验、重复上传处理和重命名限制 |
 | `backend/src/docqa/dao/` | `models.py` 映射数据库表，`documents.py` 封装按用户归属查询、分页、行锁和写入 |
 | `backend/src/docqa/infrastructure/` | SQLAlchemy 引擎、连接池、会话工厂和数据库就绪检查 |
-| `backend/src/docqa/documents/` | 文件格式校验和业务异常，`parsers/pdf.py` 提取 PDF 逐页文字 |
+| `backend/src/docqa/documents/` | 文件格式校验、PDF 解析进程、版面提取和 OCR |
 | `backend/migrations/` | 按编号执行的数据库迁移 |
 | `backend/src/docqa/workers/` | 预留后台任务执行入口，供后续解析与建索引使用 |
 | `backend/src/docqa/retrieval/` | 预留索引构建、关键词检索、向量检索和结果合并 |

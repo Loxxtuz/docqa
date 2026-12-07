@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, undefer
 
 from docqa.dao.models import Document, DocumentPage, KnowledgeBase
+from docqa.documents.parsers.pdf import ParsedPage
 
 
 class DocumentDAO:
@@ -78,10 +79,11 @@ class DocumentDAO:
         statement = delete(Document).where(self._owned_document(document_id)).returning(Document.id)
         return self.session.scalar(statement) is not None
 
-    def save_pages(self, document: Document, pages: list[str]) -> None:
+    def replace_pages(self, document: Document, pages: list[ParsedPage]) -> None:
+        self.session.execute(delete(DocumentPage).where(DocumentPage.document_id == document.id))
         self.session.execute(insert(DocumentPage), [
-            {"document_id": document.id, "page_number": number, "text": text}
-            for number, text in enumerate(pages, start=1)
+            {"document_id": document.id, "page_number": number, **page.model_dump(exclude_none=True)}
+            for number, page in enumerate(pages, start=1)
         ])
 
     def list_pages(self, document: Document, limit: int, offset: int) -> Sequence[DocumentPage]:

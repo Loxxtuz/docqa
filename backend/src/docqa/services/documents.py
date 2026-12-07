@@ -7,7 +7,7 @@ from docqa.dao.documents import DocumentDAO
 from docqa.dao.models import Document, DocumentPage, KnowledgeBase
 from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, checked_name, suffix, validate_content
-from docqa.documents.parsers.pdf import PdfParseError, extract_pages
+from docqa.documents.parsers.pdf import PARSER_VERSION, PdfParseError, extract_pages
 
 
 class DocumentService:
@@ -61,11 +61,17 @@ class DocumentService:
         try:
             pages = extract_pages(content)
         except PdfParseError as exc:
-            document.parse_status = "failed"
+            if document.parse_status not in ("parsed", "no_text"):
+                document.parse_status = "failed"
             document.parse_error = str(exc)
             return
-        self.dao.save_pages(document, pages)
-        document.parse_status = "parsed" if any(pages) else "no_text"
+        has_text = any(page.text for page in pages)
+        if document.parse_status == "parsed" and not has_text:
+            document.parse_error = "新版解析未提取到文字，已保留上次结果"
+            return
+        self.dao.replace_pages(document, pages)
+        document.parse_status = "parsed" if has_text else "no_text"
+        document.parser_version = PARSER_VERSION
         document.page_count = len(pages)
         document.parse_error = None
 
@@ -75,7 +81,7 @@ class DocumentService:
             raise ResourceNotFound("文档不存在")
         if document.media_type != MEDIA_TYPES[".pdf"]:
             raise UnsupportedFormat("当前仅支持解析 PDF")
-        if document.parse_status in ("not_parsed", "failed"):
+        if document.parser_version != PARSER_VERSION or document.parse_status in ("not_parsed", "failed"):
             original = self.get_document(document_id, download=True)
             self._parse_pdf(document, original.content)
         return document

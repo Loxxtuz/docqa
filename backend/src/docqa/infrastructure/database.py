@@ -4,7 +4,7 @@ from sqlalchemy import column, create_engine, exists, func, inspect, select, tab
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
-from docqa.dao.models import Base
+from docqa.dao.models import Base, Document, DocumentPage
 
 # psycopg 从 PG* 环境变量读取连接信息。引擎按需建立连接并复用连接池。
 engine = create_engine(
@@ -25,6 +25,10 @@ def database_ready() -> bool:
             extensions = table("pg_available_extensions", column("name"), schema="pg_catalog")
             vector = connection.scalar(select(exists().where(extensions.c.name == "vector")))
             inspector = inspect(connection)
-            return bool(vector and all(inspector.has_table(name) for name in Base.metadata.tables))
+            if not vector or not all(inspector.has_table(name) for name in Base.metadata.tables):
+                return False
+            connection.execute(select(Document.parser_version).limit(0))
+            connection.execute(select(DocumentPage.blocks).limit(0))
+            return True
     except SQLAlchemyError:
         return False

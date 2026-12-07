@@ -23,6 +23,7 @@ from sqlalchemy.exc import OperationalError
 
 from docqa.api.auth import current_user
 from docqa.dao.documents import DocumentDAO
+from docqa.documents.parsers.pdf import PARSER_VERSION, PdfParseError
 from docqa.infrastructure.database import sessions
 from docqa.main import app
 
@@ -172,11 +173,24 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_image_only_encrypted_and_broken_pdf(self):
         scanned = await self.upload("扫描件.pdf", (ROOT / "tests/fixtures/image-only.pdf").read_bytes())
-        self.assertEqual(scanned.json()["parse_status"], "no_text")
+        self.assertEqual(scanned.json()["parse_status"], "parsed")
         pages = await self.client.get(scanned.headers["location"] + "/pages", headers=A)
-        self.assertEqual(pages.json(), [{"page_number": 1, "text": ""}])
+        self.assertEqual(pages.json()[0]["text"], "Scanned lab notes")
+        self.assertEqual(pages.json()[0]["blocks"][0]["kind"], "ocr")
+        with psycopg.connect() as db:
+            db.execute("UPDATE documents SET parser_version = NULL, parse_status = 'no_text' WHERE id = %s",
+                       (scanned.json()["id"],))
+            db.execute("UPDATE document_pages SET text = '', blocks = '[]' WHERE document_id = %s",
+                       (scanned.json()["id"],))
+        upgrade = await self.client.post(scanned.headers["location"] + "/parse", headers=A)
+        self.assertEqual(upgrade.json()["parse_status"], "parsed")
+        self.assertEqual(upgrade.json()["parser_version"], PARSER_VERSION)
         encrypted = PdfWriter()
         encrypted.add_blank_page(width=420, height=595)
+        blank = BytesIO()
+        encrypted.write(blank)
+        blank_upload = await self.upload("空白.pdf", blank.getvalue())
+        self.assertEqual(blank_upload.json()["parse_status"], "no_text")
         encrypted.encrypt("test-password", algorithm="RC4-128")
         content = BytesIO()
         encrypted.write(content)
@@ -206,7 +220,7 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
             )
         path = f"/documents/{document_id}"
         self.assertEqual((await self.client.get(path, headers=A)).json()["parse_status"], "not_parsed")
-        with patch("pypdf.PageObject.extract_text", side_effect=["第一页", ValueError("invalid page")]):
+        with patch("docqa.services.documents.extract_pages", side_effect=PdfParseError("无法提取 PDF 第 2 页")):
             failure = await self.client.post(path + "/parse", headers=A)
         self.assertEqual(failure.json()["parse_status"], "failed")
         self.assertIn("第 2 页", failure.json()["parse_error"])
@@ -217,6 +231,55 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(result.json()["parse_error"])
         pages = (await self.client.get(path + "/pages", headers=A)).json()
         self.assertEqual([p["page_number"] for p in pages], [1, 2])
+
+    async def test_pdf_layouts_and_chinese_ocr(self):
+        uploaded = await self.upload("版面样例.pdf", (ROOT / "tests/fixtures/pdf-layouts.pdf").read_bytes())
+        self.assertEqual(uploaded.json()["parser_version"], PARSER_VERSION, uploaded.text)
+        path = uploaded.headers["location"]
+        pages = (await self.client.get(path + "/pages", headers=A)).json()
+        self.assertEqual([p["page_number"] for p in pages], [1, 2, 3, 4, 5])
+        self.assertEqual(pages[0]["text"].splitlines(), [
+            "第一条 申请资格", "第二条 提交材料", "第三条 考核要求", "第四条 公示时间",
+        ])
+        margins = {b.get("role"): b["text"] for b in pages[0]["blocks"] if b.get("role")}
+        self.assertEqual(margins, {"header": "教务资料样例", "footer": "第 1 页"})
+        tables = [b for b in pages[1]["blocks"] if b["kind"] == "table"]
+        self.assertEqual([t["rows"] for t in tables], [
+            [["课程名称", "学分", "学时"], ["数据结构", "3.5", "56"], ["信息检索", "2.0", "32"]]
+        ])
+        self.assertEqual(pages[1]["text"].count("数据结构"), 1)
+        self.assertIn("实验报告提交地点", pages[2]["text"])
+        self.assertIn("提交地点：教学楼", pages[2]["text"])
+        self.assertEqual({b["kind"] for b in pages[2]["blocks"]}, {"text", "ocr"})
+        self.assertIn("申请期限为15日", pages[3]["text"])
+        self.assertIn("课程学分为3.5", pages[3]["text"])
+        self.assertEqual(pages[4], {"page_number": 5, "text": "", "blocks": []})
+        for page in pages:
+            for block in page["blocks"]:
+                x0, y0, x1, y1 = block["bbox"]
+                self.assertTrue(0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1)
+
+    async def test_upgrade_keeps_previous_pages_until_success(self):
+        file = await self.upload("手册.pdf", (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes())
+        path = file.headers["location"]
+        with psycopg.connect() as db:
+            db.execute("UPDATE documents SET parser_version = NULL WHERE id = %s", (file.json()["id"],))
+            db.execute("UPDATE document_pages SET blocks = '[]' WHERE document_id = %s", (file.json()["id"],))
+        before = (await self.client.get(path + "/pages", headers=A)).json()
+        with patch("docqa.services.documents.extract_pages", side_effect=PdfParseError("解析失败")):
+            failed = (await self.client.post(path + "/parse", headers=A)).json()
+        self.assertEqual(failed["parse_status"], "parsed")
+        self.assertIsNone(failed["parser_version"])
+        self.assertEqual(failed["parse_error"], "解析失败")
+        self.assertEqual((await self.client.get(path + "/pages", headers=A)).json(), before)
+        upgraded = (await self.client.post(path + "/parse", headers=A)).json()
+        self.assertEqual(upgraded["parser_version"], PARSER_VERSION)
+        self.assertIsNone(upgraded["parse_error"])
+        with patch("docqa.services.documents.extract_pages", side_effect=AssertionError("重复执行解析")):
+            self.assertEqual((await self.client.post(path + "/parse", headers=A)).json(), upgraded)
+        after = (await self.client.get(path + "/pages", headers=A)).json()
+        self.assertEqual(len(after), len(before))
+        self.assertTrue(all(page["blocks"] for page in after))
 
     async def test_ownership_and_concurrent_context(self):
         uploaded = await self.upload("学期.md", b"# course")

@@ -1,36 +1,56 @@
-"""读取 PDF 文字层，列表顺序对应从 1 开始的物理页码。"""
+"""PDF 解析进程的入口与页面数据格式。"""
 
-from io import BytesIO
+from pathlib import Path
+import subprocess
+import sys
+from threading import BoundedSemaphore
+from typing import Literal
 
-from pypdf import PdfReader
-from pypdf.errors import DependencyError, FileNotDecryptedError
+from pydantic import BaseModel, TypeAdapter
+
+PARSER_VERSION = 2
+_slots = BoundedSemaphore(2)
 
 
 class PdfParseError(Exception):
     pass
 
 
-def extract_pages(content: bytes) -> list[str]:
-    pages = []
-    page_number = None
+class PageBlock(BaseModel):
+    kind: Literal["text", "ocr", "table"]
+    text: str
+    bbox: tuple[float, float, float, float]
+    rows: list[list[str]] | None = None
+    role: Literal["header", "footer"] | None = None
+    confidence: float | None = None
+
+
+class ParsedPage(BaseModel):
+    text: str
+    blocks: list[PageBlock]
+
+
+page_list = TypeAdapter(list[ParsedPage])
+
+
+def extract_pages(content: bytes) -> list[ParsedPage]:
+    # PyMuPDF 不支持多线程调用。每个解析进程独占文档和 OCR 模型。
+    with _slots:
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "docqa.documents.parsers.pdf_worker"],
+                cwd=Path(__file__).resolve().parents[3], input=content,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=180,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise PdfParseError("PDF 解析超过 180 秒") from exc
+        except OSError as exc:
+            raise PdfParseError("无法启动 PDF 解析进程") from exc
+    if result.returncode == 2:
+        raise PdfParseError(result.stdout.decode("utf-8").strip())
+    if result.returncode:
+        raise PdfParseError("PDF 解析进程异常退出")
     try:
-        with PdfReader(BytesIO(content)) as reader:
-            if reader.is_encrypted:
-                raise PdfParseError("PDF 已加密，请上传解除加密后的文件")
-            for page_number in range(1, len(reader.pages) + 1):
-                text = reader.pages[page_number - 1].extract_text()
-                text = text.replace("\r\n", "\n").replace("\r", "\n")
-                # PostgreSQL text 只能保存有效 Unicode，且不能包含空字符。
-                text = text.replace("\x00", "").encode("utf-8", errors="replace").decode("utf-8")
-                pages.append(text.strip())
-    except PdfParseError:
-        raise
-    except (DependencyError, FileNotDecryptedError) as exc:
-        raise PdfParseError("无法解密 PDF，请上传解除加密后的文件") from exc
-    except Exception as exc:
-        # 损坏的对象、字体或内容流也可能使第三方解析器抛出普通 Python 异常。
-        detail = "无法读取 PDF 文件结构" if page_number is None else f"无法提取 PDF 第 {page_number} 页"
-        raise PdfParseError(detail) from exc
-    if not pages:
-        raise PdfParseError("PDF 没有页面")
-    return pages
+        return page_list.validate_json(result.stdout)
+    except ValueError as exc:
+        raise PdfParseError("PDF 解析进程未返回有效的页面数据") from exc

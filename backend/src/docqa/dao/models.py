@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Text, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -40,6 +41,7 @@ class Document(Base):
     parse_status: Mapped[str] = mapped_column(Text, server_default="not_parsed")
     parse_error: Mapped[str | None] = mapped_column(Text)
     page_count: Mapped[int | None]
+    parser_version: Mapped[int | None]
 
 
 class DocumentPage(Base):
@@ -49,3 +51,4 @@ class DocumentPage(Base):
     document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
     page_number: Mapped[int] = mapped_column(primary_key=True)
     text: Mapped[str] = mapped_column(Text)
+    blocks: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
