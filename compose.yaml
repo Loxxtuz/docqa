@@ -1,0 +1,19 @@
+name: campus-rag
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    environment:
+      POSTGRES_DB: ${PGDATABASE:?请先初始化 .env}
+      POSTGRES_USER: ${PGUSER:?请先初始化 .env}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?请先设置本地数据库密码}
+    ports:
+      - "127.0.0.1:${PGPORT:?请先初始化 .env}:5432"
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
