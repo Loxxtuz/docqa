@@ -1,19 +1,12 @@
 from uuid import UUID
 
-from pgvector.sqlalchemy import VECTOR
-from sqlalchemy import ForeignKey, Text, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Session
 
-from docqa.dao.models import Base, Document, DocumentChunk, KnowledgeBase
-
-
-class ChunkEmbedding(Base):
-    __tablename__ = "chunk_embeddings"
-
-    chunk_id: Mapped[UUID] = mapped_column(ForeignKey("document_chunks.id", ondelete="CASCADE"), primary_key=True)
-    model_key: Mapped[str] = mapped_column(Text)
-    embedding = mapped_column(VECTOR(512), nullable=False)
+from docqa.dao.models import ChunkEmbedding, DocumentChunk, KnowledgeBase
+from docqa.dao.retrieval_scope import scoped_chunks
+from docqa.retrieval.policy import AUTO_HNSW_MIN_CHUNKS, RecallPolicy
 
 
 class VectorDAO:
@@ -21,18 +14,14 @@ class VectorDAO:
         self.session = session
         self.owner = owner
 
-    def _scoped(self, base_id: UUID, *columns):
-        return (select(*columns).select_from(DocumentChunk).join(Document, Document.id == DocumentChunk.document_id)
-                .join(KnowledgeBase, KnowledgeBase.id == Document.knowledge_base_id)
-                .where(KnowledgeBase.owner_id == self.owner, KnowledgeBase.id == base_id,
-                       Document.parse_status == "parsed"))
-
-    def pending(self, base_id: UUID, model_key: str, limit: int):
+    def pending(self, base_id: UUID, model_key: str, limit: int, *, lock: bool = False):
         chunks = DocumentChunk
-        query = (self._scoped(base_id, chunks.id, chunks.text, chunks.context)
+        query = (scoped_chunks(base_id, self.owner, chunks.id, chunks.text, chunks.context)
                  .outerjoin(ChunkEmbedding, ChunkEmbedding.chunk_id == chunks.id)
                  .where(or_(ChunkEmbedding.chunk_id.is_(None), ChunkEmbedding.model_key != model_key))
-                 .order_by(chunks.id).limit(limit).with_for_update(of=chunks))
+                 .order_by(chunks.id).limit(limit))
+        if lock:
+            query = query.with_for_update(of=chunks)
         return self.session.execute(query).all()
 
     def store(self, rows: list[dict]):
@@ -42,13 +31,33 @@ class VectorDAO:
             set_={"embedding": statement.excluded.embedding, "model_key": statement.excluded.model_key},
         ))
 
-    def nearest(self, base_id: UUID, vector, model_key: str, limit: int):
+    def lock_base(self, base_id: UUID):
+        statement = (select(KnowledgeBase.id)
+                     .where(KnowledgeBase.id == base_id, KnowledgeBase.owner_id == self.owner)
+                     .with_for_update(key_share=True))
+        self.session.execute(statement).scalar_one()
+
+    def nearest(self, base_id: UUID, vector, model_key: str, limit: int,
+                identifiers: tuple[str, ...], policy: RecallPolicy):
         chunks = DocumentChunk
         distance = ChunkEmbedding.embedding.cosine_distance(vector)
-        query = (self._scoped(base_id, chunks.id.label("chunk_id"), chunks.document_id, Document.filename,
-                              chunks.chunk_number, chunks.kind, chunks.text, chunks.sources, chunks.context,
-                              (1 - distance).label("score"))
+        scope = (scoped_chunks(base_id, self.owner, chunks.id.label("chunk_id"),
+                               distance.label("distance"), identifiers=identifiers)
                  .join(ChunkEmbedding, ChunkEmbedding.chunk_id == chunks.id)
-                 .where(ChunkEmbedding.model_key == model_key)
-                 .order_by(distance, chunks.document_id, chunks.chunk_number).limit(limit))
-        return [dict(row, rank=i) for i, row in enumerate(self.session.execute(query).mappings(), 1)]
+                 .where(ChunkEmbedding.model_key == model_key))
+        rows = []
+        use_hnsw = policy.strategy == "hnsw" and not identifiers
+        if policy.strategy == "auto" and not identifiers:
+            probe = scope.with_only_columns(chunks.id).offset(AUTO_HNSW_MIN_CHUNKS - 1).limit(1)
+            use_hnsw = self.session.scalar(select(probe.exists()))
+        if use_hnsw:
+            self.session.execute(select(func.set_config("hnsw.iterative_scan", "strict_order", True),
+                                        func.set_config("hnsw.ef_search", str(max(64, limit)), True)))
+            # 裸距离升序加 LIMIT 允许使用余弦 HNSW，库与模型过滤仍在同一条查询中。
+            rows = self.session.execute(scope.order_by(distance).limit(limit)).all()
+        if len(rows) < limit:
+            # 距离加零使 PostgreSQL 在本库合格片段内精确排序，也用于近似查询返回不足时补齐。
+            rows = self.session.execute(scope.order_by(distance + 0.0, chunks.id).limit(limit)).all()
+        ordered = sorted(rows, key=lambda row: (row.distance, row.chunk_id))
+        return [{"chunk_id": row.chunk_id, "score": 1 - row.distance, "rank": i}
+                for i, row in enumerate(ordered, 1) if 1 - row.distance >= policy.similarity]

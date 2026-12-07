@@ -1,6 +1,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
+from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -84,3 +85,11 @@ class DocumentChunk(Base):
     keyword_terms: Mapped[list[str]] = mapped_column(
         ARRAY(Text), Computed("docqa_chunk_terms(text, context)", persisted=True), deferred=True,
     )
+
+
+class ChunkEmbedding(Base):
+    __tablename__ = "chunk_embeddings"
+
+    chunk_id: Mapped[UUID] = mapped_column(ForeignKey("document_chunks.id", ondelete="CASCADE"), primary_key=True)
+    model_key: Mapped[str] = mapped_column(Text)
+    embedding = mapped_column(VECTOR(512), nullable=False)

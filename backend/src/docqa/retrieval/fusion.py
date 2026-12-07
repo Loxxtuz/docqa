@@ -1,13 +1,15 @@
-"""按片段编号进行倒数排名融合，保留两路各自的名次。"""
+"""按片段编号融合名次，每种模式都保留原始名次和分数。"""
 
 
 def fuse(keyword, semantic, limit: int):
     hits = {}
-    for field, results in (("keyword_rank", keyword), ("vector_rank", semantic)):
+    for channel, results in (("keyword", keyword), ("vector", semantic)):
         for row in results:
             key = row["chunk_id"]
-            hit = hits.setdefault(key, {**row, "score": 0.0})
-            hit[field] = row["rank"]
+            hit = hits.setdefault(key, {"chunk_id": key, "score": 0.0})
+            hit[channel + "_rank"] = row["rank"]
+            hit[channel + "_score"] = row["score"]
             hit["score"] += 1 / (60 + row["rank"])
-    ordered = sorted(hits.values(), key=lambda hit: (-hit["score"], hit["document_id"], hit["chunk_number"]))
+    ordered = sorted(hits.values(), key=lambda h: (-h["score"], h.get("keyword_rank", 1_000),
+                                                   h.get("vector_rank", 1_000), h["chunk_id"]))
     return [dict(hit, rank=i) for i, hit in enumerate(ordered[:limit], 1)]

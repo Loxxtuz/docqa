@@ -26,6 +26,8 @@ class SearchHit(Chunk):
     rank: int
     keyword_rank: int | None = None
     vector_rank: int | None = None
+    keyword_score: float | None = None
+    vector_score: float | None = None
 
 
 @router.post("/knowledge-bases/{base_id}/search", response_model=list[SearchHit],

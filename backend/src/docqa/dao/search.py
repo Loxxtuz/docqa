@@ -1,15 +1,12 @@
 from uuid import UUID
 
-from sqlalchemy import Text, any_, func, literal, select
-from sqlalchemy.dialects.postgresql import ARRAY
+
+from sqlalchemy import any_, func, literal, select
 from sqlalchemy.orm import Session
 
-from docqa.dao.models import Document, DocumentChunk, KnowledgeBase
+from docqa.dao.models import Document, DocumentChunk
+from docqa.dao.retrieval_scope import scoped_chunks, keywords
 from docqa.retrieval.keywords import MINIMUM_COVERAGE, KeywordQuery
-
-
-def keywords(text: str):
-    return func.docqa_keyword_terms(text, False, type_=ARRAY(Text))
 
 
 class SearchDAO:
@@ -17,16 +14,10 @@ class SearchDAO:
         self.session = session
         self.owner = owner
 
-    def keyword_search(self, base_id: UUID, query: KeywordQuery, limit: int):
+    def keyword_candidates(self, base_id: UUID, query: KeywordQuery, limit: int):
         chunks = DocumentChunk
         wanted = keywords(query.text)
-        scope = (
-            select(chunks.id, chunks.keyword_terms)
-            .join(Document, Document.id == chunks.document_id)
-            .join(KnowledgeBase, KnowledgeBase.id == Document.knowledge_base_id)
-            .where(KnowledgeBase.id == base_id, KnowledgeBase.owner_id == self.owner,
-                   Document.parse_status == "parsed")
-        )
+        scope = scoped_chunks(base_id, self.owner, chunks.id, chunks.keyword_terms, identifiers=query.identifiers)
         if query.question:
             ranked = self._rank_question(scope, query, wanted)
         else:
@@ -39,20 +30,27 @@ class SearchDAO:
                .order_by(ranked.selected_columns.score.desc(), hint.desc(), chunks.document_id, chunks.chunk_number)
                .limit(limit).subquery())
         order = (top.c.score.desc(), top.c.hint.desc(), top.c.document_id, top.c.chunk_number)
-        statement = (
-            select(chunks.id.label("chunk_id"), chunks.document_id, Document.filename, chunks.chunk_number,
-                   chunks.kind, chunks.text, chunks.sources, chunks.context, top.c.score,
-                   func.row_number().over(order_by=order).label("rank"))
-            .join(top, top.c.id == chunks.id).join(Document, Document.id == chunks.document_id)
-            .order_by(*order)
-        )
+        statement = select(top.c.id.label("chunk_id"), top.c.score,
+                           func.row_number().over(order_by=order).label("rank")).order_by(*order)
         return self.session.execute(statement).mappings().all()
+
+    def hydrate(self, base_id: UUID, candidates):
+        if not candidates:
+            return []
+        chunks = DocumentChunk
+        statement = scoped_chunks(base_id, self.owner, chunks.id, chunks.document_id, Document.filename,
+                                  chunks.chunk_number, chunks.kind, chunks.text, chunks.sources, chunks.context)
+        statement = statement.where(chunks.id.in_([c["chunk_id"] for c in candidates]))
+        payloads = {r["id"]: r for r in self.session.execute(statement).mappings()}
+        hits = []
+        for candidate in candidates:
+            if payload := payloads.get(candidate["chunk_id"]):
+                hits.append({**payload, **candidate, "rank": len(hits) + 1})
+        return hits
 
     def _rank_question(self, scope, query: KeywordQuery, wanted):
         chunks = DocumentChunk
         candidates = scope.where(chunks.keyword_terms.overlap(wanted))
-        if query.identifiers:
-            candidates = candidates.where(chunks.keyword_terms.contains(keywords(query.identifiers)))
         candidates = candidates.cte("candidates")
 
         # 每个查询词在每个片段中至多计一次。在当前授权范围内降低常见词的权重。

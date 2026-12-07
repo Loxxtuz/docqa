@@ -9,7 +9,7 @@ from unicodedata import normalize
 class KeywordQuery:
     text: str
     question: bool
-    identifiers: str
+    identifiers: tuple[str, ...]
     hints: str
 
 
@@ -41,4 +41,4 @@ def analyze_query(raw: str) -> KeywordQuery:
         hints.append("地点")
     if re.search(r"什么时候|什么时间", text):
         hints.append("时间")
-    return KeywordQuery(cleaned, question, " ".join(identifiers), " ".join(hints))
+    return KeywordQuery(cleaned, question, tuple("".join(value.split()) for value in identifiers), " ".join(hints))

@@ -22,6 +22,7 @@ docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/007_pdf_keyword_search.sql
 backend/.venv/bin/python scripts/setup_embedding_model.py
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/008_chunk_embeddings.sql
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/009_vector_hnsw.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
@@ -60,7 +61,8 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `GET /documents/{id}`、`GET /documents/{id}/download` | 查看元数据，或按当前文件名下载原始字节 |
 | `GET /documents/{id}/pages` | 按物理页码升序返回正文和带坐标的 `blocks`，支持 `limit`、`offset` |
 | `GET /documents/{id}/text` | 读取 TXT 的原件编码、总行数和指定范围内的正文，支持 `limit`、`offset` |
-| `POST /knowledge-bases/{id}/search` | 在当前库按关键词检索 PDF 和 TXT，返回有原文位置的片段。[参数与示例](docs/PDF关键词检索.md) |
+| `POST /knowledge-bases/{id}/search` | 检索当前库的片段，支持关键词、向量和混合模式并返回原文位置。[参数与示例](docs/向量与混合检索.md) |
+| `POST /knowledge-bases/{id}/vector-index` | 提前为已有片段补建当前模型版本的向量 |
 | `GET /documents/{id}/chunks` | 按原文顺序返回 PDF 或 TXT 片段与来源，支持 `limit`、`offset` |
 | `POST /documents/{id}/parse` | 为 PDF 或 TXT 补解析、升级旧结果或重试失败的解析。当前版本已有成功结果时直接复用 |
 | `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |
@@ -118,7 +120,7 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m unittest discover -s tests -v
 | `backend/src/docqa/documents/` | 文件格式校验、PDF 解析进程、版面提取和 OCR |
 | `backend/migrations/` | 按编号执行的数据库迁移 |
 | `backend/src/docqa/workers/` | 预留后台任务执行入口，供后续解析与建索引使用 |
-| `backend/src/docqa/retrieval/` | 预留索引构建、关键词检索、向量检索和结果合并 |
+| `backend/src/docqa/retrieval/` | 关键词问句处理、本地向量编码、候选策略和排名融合 |
 | `backend/src/docqa/chat/`、`statistics/` | 预留会话、引用与运行统计 |
 | `backend/requirements.txt` | 运行依赖及本次验证的版本 |
 | `compose.yaml`、`scripts/` | 本地数据库配置与环境初始化 |
