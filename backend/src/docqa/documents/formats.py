@@ -1,4 +1,4 @@
-"""上传白名单与轻量格式检查。正文解析在后续阶段单独执行。"""
+"""上传白名单与轻量格式检查。"""
 
 import codecs
 from io import BytesIO

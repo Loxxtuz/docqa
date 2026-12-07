@@ -5,7 +5,7 @@ from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, undefer
 
-from docqa.dao.models import Document, KnowledgeBase
+from docqa.dao.models import Document, DocumentPage, KnowledgeBase
 
 
 class DocumentDAO:
@@ -77,3 +77,16 @@ class DocumentDAO:
     def delete_document(self, document_id: UUID) -> bool:
         statement = delete(Document).where(self._owned_document(document_id)).returning(Document.id)
         return self.session.scalar(statement) is not None
+
+    def save_pages(self, document: Document, pages: list[str]) -> None:
+        self.session.execute(insert(DocumentPage), [
+            {"document_id": document.id, "page_number": number, "text": text}
+            for number, text in enumerate(pages, start=1)
+        ])
+
+    def list_pages(self, document: Document, limit: int, offset: int) -> Sequence[DocumentPage]:
+        query = (
+            select(DocumentPage).where(DocumentPage.document_id == document.id)
+            .order_by(DocumentPage.page_number).limit(limit).offset(offset)
+        )
+        return self.session.scalars(query).all()

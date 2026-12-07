@@ -22,6 +22,8 @@ class Document(Base):
     __tablename__ = "documents"
     __table_args__ = (
         CheckConstraint("size_bytes > 0"),
+        CheckConstraint("parse_status IN ('not_parsed', 'parsed', 'no_text', 'failed')"),
+        CheckConstraint("page_count > 0"),
         UniqueConstraint("knowledge_base_id", "upload_key"),
     )
 
@@ -35,3 +37,15 @@ class Document(Base):
     content: Mapped[bytes] = mapped_column(deferred=True, deferred_raiseload=True)
     upload_key: Mapped[str | None] = mapped_column(Text)
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    parse_status: Mapped[str] = mapped_column(Text, server_default="not_parsed")
+    parse_error: Mapped[str | None] = mapped_column(Text)
+    page_count: Mapped[int | None]
+
+
+class DocumentPage(Base):
+    __tablename__ = "document_pages"
+    __table_args__ = (CheckConstraint("page_number > 0"),)
+
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    page_number: Mapped[int] = mapped_column(primary_key=True)
+    text: Mapped[str] = mapped_column(Text)

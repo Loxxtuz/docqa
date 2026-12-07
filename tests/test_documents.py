@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 import httpx
 import psycopg
 from psycopg import sql
+from pypdf import PdfReader, PdfWriter
 from sqlalchemy import event, inspect
 from sqlalchemy.exc import OperationalError
 
@@ -48,7 +49,8 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
         admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         cls.addClassCleanup(admin.execute, sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
         admin.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
-        admin.execute((ROOT / "backend/migrations/001_documents.sql").read_text())
+        for migration in sorted((ROOT / "backend/migrations").glob("*.sql")):
+            admin.execute(migration.read_text())
         temp = TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         tokens = Path(temp.name) / "users.json"
@@ -110,7 +112,7 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
     async def test_formats_and_lifecycle(self):
         fixtures = ROOT / "tests/fixtures"
         files = {
-            ".pdf": b"%PDF-1.4\n%%EOF", ".doc": (fixtures / "sample.doc").read_bytes(),
+            ".pdf": (fixtures / "lab-manual.pdf").read_bytes(), ".doc": (fixtures / "sample.doc").read_bytes(),
             ".ppt": (fixtures / "sample.ppt").read_bytes(), ".docx": office_package("word/document.xml"),
             ".pptx": office_package("ppt/presentation.xml"), ".txt": "提交地点".encode("gb18030"),
             ".md": "# 课程".encode(),
@@ -135,6 +137,86 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.delete(path, headers=A)).status_code, 204)
             self.assertEqual((await self.client.get(path + "/download", headers=A)).status_code, 404)
         self.assertEqual((await self.client.get(self.files, headers=A)).json(), [])
+
+    async def test_pdf_upload_pages_and_access(self):
+        # 在两页中文手册之间插入一个空白页，检查原始页码和分页顺序。
+        with PdfReader(ROOT / "tests/fixtures/lab-manual.pdf") as reader:
+            writer = PdfWriter()
+            writer.add_page(reader.pages[0])
+            writer.add_blank_page(width=420, height=595)
+            writer.add_page(reader.pages[1])
+            content = BytesIO()
+            writer.write(content)
+        headers = {**A, "Idempotency-Key": "pdf-pages"}
+        first, retry = await asyncio.gather(*(self.upload("实验手册.PDF", content.getvalue(), headers) for _ in range(2)))
+        self.assertEqual({first.status_code, retry.status_code}, {201, 200})
+        self.assertEqual(first.json(), retry.json())
+        self.assertEqual(first.json()["parse_status"], "parsed")
+        self.assertEqual(first.json()["page_count"], 3)
+        path = first.headers["location"]
+        pages = (await self.client.get(path + "/pages", headers=A)).json()
+        self.assertEqual([p["page_number"] for p in pages], [1, 2, 3])
+        self.assertIn("实验报告须在周五前提交", pages[0]["text"])
+        self.assertEqual(pages[1]["text"], "")
+        self.assertIn("获批延期的同学可以在下周一补交", pages[2]["text"])
+        tail = await self.client.get(path + "/pages?limit=1&offset=2", headers=A)
+        self.assertEqual(tail.json(), pages[2:])
+        for method, endpoint in (("GET", "/pages"), ("POST", "/parse")):
+            self.assertEqual((await self.client.request(method, path + endpoint, headers=B)).status_code, 404)
+            self.assertEqual((await self.client.request(method, path + endpoint)).status_code, 401)
+        self.assertEqual((await self.client.delete(path, headers=A)).status_code, 204)
+        self.assertEqual((await self.client.get(path + "/pages", headers=A)).status_code, 404)
+        with psycopg.connect() as db:
+            count = db.execute("SELECT count(*) FROM document_pages WHERE document_id = %s", (first.json()["id"],))
+            self.assertEqual(count.fetchone()[0], 0)
+
+    async def test_image_only_encrypted_and_broken_pdf(self):
+        scanned = await self.upload("扫描件.pdf", (ROOT / "tests/fixtures/image-only.pdf").read_bytes())
+        self.assertEqual(scanned.json()["parse_status"], "no_text")
+        pages = await self.client.get(scanned.headers["location"] + "/pages", headers=A)
+        self.assertEqual(pages.json(), [{"page_number": 1, "text": ""}])
+        encrypted = PdfWriter()
+        encrypted.add_blank_page(width=420, height=595)
+        encrypted.encrypt("test-password", algorithm="RC4-128")
+        content = BytesIO()
+        encrypted.write(content)
+        for data, message in ((content.getvalue(), "加密"), (b"%PDF-1.4\n%%EOF", "文件结构")):
+            upload = await self.upload("打不开.pdf", data)
+            self.assertEqual(upload.status_code, 201)
+            info = upload.json()
+            self.assertEqual(info["parse_status"], "failed")
+            self.assertIn(message, info["parse_error"])
+            self.assertIsNone(info["page_count"])
+            path = upload.headers["location"]
+            self.assertEqual((await self.client.get(path + "/pages", headers=A)).json(), [])
+            self.assertEqual((await self.client.get(path + "/download", headers=A)).content, data)
+        txt = await self.upload("说明.txt", b"notes")
+        self.assertEqual(txt.json()["parse_status"], "not_parsed")
+        self.assertEqual((await self.client.post(txt.headers["location"] + "/parse", headers=A)).status_code, 415)
+
+    async def test_parse_existing_pdf_and_retry_after_page_failure(self):
+        data = (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes()
+        document_id = uuid4()
+        with psycopg.connect() as db:
+            db.execute(
+                """INSERT INTO documents
+                   (id, knowledge_base_id, filename, original_name, media_type, size_bytes, sha256, content)
+                   VALUES (%s, %s, 'old.pdf', 'old.pdf', 'application/pdf', %s, %s, %s)""",
+                (document_id, self.base, len(data), sha256(data).hexdigest(), data),
+            )
+        path = f"/documents/{document_id}"
+        self.assertEqual((await self.client.get(path, headers=A)).json()["parse_status"], "not_parsed")
+        with patch("pypdf.PageObject.extract_text", side_effect=["第一页", ValueError("invalid page")]):
+            failure = await self.client.post(path + "/parse", headers=A)
+        self.assertEqual(failure.json()["parse_status"], "failed")
+        self.assertIn("第 2 页", failure.json()["parse_error"])
+        self.assertEqual((await self.client.get(path + "/pages", headers=A)).json(), [])
+        results = await asyncio.gather(*(self.client.post(path + "/parse", headers=A) for _ in range(2)))
+        for result in results:
+            self.assertEqual(result.json()["parse_status"], "parsed")
+            self.assertIsNone(result.json()["parse_error"])
+        pages = (await self.client.get(path + "/pages", headers=A)).json()
+        self.assertEqual([p["page_number"] for p in pages], [1, 2])
 
     async def test_ownership_and_concurrent_context(self):
         uploaded = await self.upload("学期.md", b"# course")

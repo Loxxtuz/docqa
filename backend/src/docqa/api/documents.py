@@ -62,6 +62,14 @@ class Document(FileName):
     sha256: str
     uploaded_at: datetime
     status: Literal["uploaded"] = "uploaded"
+    parse_status: Literal["not_parsed", "parsed", "no_text", "failed"]
+    page_count: int | None
+    parse_error: str | None
+
+
+class DocumentPage(BaseModel):
+    page_number: int
+    text: str
 
 
 @router.post("/knowledge-bases", status_code=201, response_model=KnowledgeBase, summary="创建知识库")
@@ -104,6 +112,16 @@ def list_documents(base_id: UUID, service: Documents, limit: Limit = 50, offset:
 @router.get("/documents/{document_id}", response_model=Document, summary="查看文件详情")
 def document(document_id: UUID, service: Documents):
     return service.get_document(document_id)
+
+
+@router.post("/documents/{document_id}/parse", response_model=Document, summary="解析已上传的 PDF")
+def parse_pdf(document_id: UUID, service: Documents):
+    return service.parse_pdf(document_id)
+
+
+@router.get("/documents/{document_id}/pages", response_model=list[DocumentPage], summary="按页读取 PDF 正文")
+def list_pages(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
+    return service.list_pages(document_id, limit, offset)
 
 
 @router.get("/documents/{document_id}/download", response_class=Response, summary="下载原件")

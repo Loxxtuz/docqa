@@ -4,9 +4,10 @@ from typing import BinaryIO
 from uuid import UUID
 
 from docqa.dao.documents import DocumentDAO
-from docqa.dao.models import Document, KnowledgeBase
-from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UploadConflict
+from docqa.dao.models import Document, DocumentPage, KnowledgeBase
+from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, checked_name, suffix, validate_content
+from docqa.documents.parsers.pdf import PdfParseError, extract_pages
 
 
 class DocumentService:
@@ -39,6 +40,8 @@ class DocumentService:
         base = self._require_base(base_id)
         document = self.dao.insert_document(base, name, MEDIA_TYPES[suffix(name)], content, digest, key)
         if document is not None:
+            if document.media_type == MEDIA_TYPES[".pdf"]:
+                self._parse_pdf(document, content)
             return document, True
         existing = self.dao.find_upload(base, key) if key is not None else None
         if existing is None or existing.original_name != name or existing.sha256 != digest:
@@ -53,6 +56,35 @@ class DocumentService:
         if document is None:
             raise ResourceNotFound("文档不存在")
         return document
+
+    def _parse_pdf(self, document: Document, content: bytes) -> None:
+        try:
+            pages = extract_pages(content)
+        except PdfParseError as exc:
+            document.parse_status = "failed"
+            document.parse_error = str(exc)
+            return
+        self.dao.save_pages(document, pages)
+        document.parse_status = "parsed" if any(pages) else "no_text"
+        document.page_count = len(pages)
+        document.parse_error = None
+
+    def parse_pdf(self, document_id: UUID) -> Document:
+        document = self.dao.get_document(document_id, for_update=True)
+        if document is None:
+            raise ResourceNotFound("文档不存在")
+        if document.media_type != MEDIA_TYPES[".pdf"]:
+            raise UnsupportedFormat("当前仅支持解析 PDF")
+        if document.parse_status in ("not_parsed", "failed"):
+            original = self.get_document(document_id, download=True)
+            self._parse_pdf(document, original.content)
+        return document
+
+    def list_pages(self, document_id: UUID, limit: int, offset: int) -> Sequence[DocumentPage]:
+        document = self.get_document(document_id)
+        if document.media_type != MEDIA_TYPES[".pdf"]:
+            raise UnsupportedFormat("当前仅支持查询 PDF 页面")
+        return self.dao.list_pages(document, limit, offset)
 
     def rename(self, document_id: UUID, filename: str) -> Document:
         name = checked_name(filename)
