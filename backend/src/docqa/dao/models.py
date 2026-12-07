@@ -42,6 +42,7 @@ class Document(Base):
     parse_error: Mapped[str | None] = mapped_column(Text)
     page_count: Mapped[int | None]
     parser_version: Mapped[int | None]
+    chunk_version: Mapped[int | None]
 
 
 class DocumentPage(Base):
@@ -52,3 +53,19 @@ class DocumentPage(Base):
     page_number: Mapped[int] = mapped_column(primary_key=True)
     text: Mapped[str] = mapped_column(Text)
     blocks: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        UniqueConstraint("document_id", "chunk_number"),
+        CheckConstraint("chunk_number > 0"),
+        CheckConstraint("kind IN ('text', 'table')"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    chunk_number: Mapped[int]
+    kind: Mapped[str] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text)
+    sources: Mapped[list[dict]] = mapped_column(JSONB)

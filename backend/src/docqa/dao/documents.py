@@ -1,11 +1,12 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, undefer
 
-from docqa.dao.models import Document, DocumentPage, KnowledgeBase
+from docqa.dao.models import Document, DocumentChunk, DocumentPage, KnowledgeBase
+from docqa.documents.chunking import PdfChunk
 from docqa.documents.parsers.pdf import ParsedPage
 
 
@@ -72,7 +73,7 @@ class DocumentDAO:
         if download:
             query = query.options(undefer(Document.content))
         if for_update:
-            query = query.with_for_update()
+            query = query.with_for_update().execution_options(populate_existing=True)
         return self.session.scalar(query)
 
     def delete_document(self, document_id: UUID) -> bool:
@@ -91,4 +92,22 @@ class DocumentDAO:
             select(DocumentPage).where(DocumentPage.document_id == document.id)
             .order_by(DocumentPage.page_number).limit(limit).offset(offset)
         )
+        return self.session.scalars(query).all()
+
+    def parsed_pages(self, document: Document) -> Iterator[tuple[int, ParsedPage]]:
+        query = (select(DocumentPage).where(DocumentPage.document_id == document.id)
+                 .order_by(DocumentPage.page_number))
+        for page in self.session.scalars(query):
+            yield page.page_number, ParsedPage.model_validate(page, from_attributes=True)
+
+    def replace_chunks(self, document: Document, chunks: Iterable[PdfChunk]) -> None:
+        self.session.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document.id))
+        rows = [{"document_id": document.id, "chunk_number": i, **chunk.model_dump(exclude_none=True)}
+                for i, chunk in enumerate(chunks, 1)]
+        if rows:
+            self.session.execute(insert(DocumentChunk), rows)
+
+    def list_chunks(self, document: Document, limit: int, offset: int) -> Sequence[DocumentChunk]:
+        query = (select(DocumentChunk).where(DocumentChunk.document_id == document.id)
+                 .order_by(DocumentChunk.chunk_number).limit(limit).offset(offset))
         return self.session.scalars(query).all()

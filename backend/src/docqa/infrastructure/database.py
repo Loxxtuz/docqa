@@ -27,7 +27,7 @@ def database_ready() -> bool:
             inspector = inspect(connection)
             if not vector or not all(inspector.has_table(name) for name in Base.metadata.tables):
                 return False
-            connection.execute(select(Document.parser_version).limit(0))
+            connection.execute(select(Document.parser_version, Document.chunk_version).limit(0))
             connection.execute(select(DocumentPage.blocks).limit(0))
             return True
     except SQLAlchemyError:

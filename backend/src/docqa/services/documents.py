@@ -4,7 +4,8 @@ from typing import BinaryIO
 from uuid import UUID
 
 from docqa.dao.documents import DocumentDAO
-from docqa.dao.models import Document, DocumentPage, KnowledgeBase
+from docqa.dao.models import Document, DocumentChunk, DocumentPage, KnowledgeBase
+from docqa.documents.chunking import CHUNK_VERSION, split_pdf
 from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, checked_name, suffix, validate_content
 from docqa.documents.parsers.pdf import PARSER_VERSION, PdfParseError, extract_pages
@@ -70,6 +71,8 @@ class DocumentService:
             document.parse_error = "新版解析未提取到文字，已保留上次结果"
             return
         self.dao.replace_pages(document, pages)
+        self.dao.replace_chunks(document, split_pdf(enumerate(pages, 1)))
+        document.chunk_version = CHUNK_VERSION
         document.parse_status = "parsed" if has_text else "no_text"
         document.parser_version = PARSER_VERSION
         document.page_count = len(pages)
@@ -84,7 +87,26 @@ class DocumentService:
         if document.parser_version != PARSER_VERSION or document.parse_status in ("not_parsed", "failed"):
             original = self.get_document(document_id, download=True)
             self._parse_pdf(document, original.content)
+        else:
+            self._backfill_chunks(document)
         return document
+
+    def _backfill_chunks(self, document: Document) -> None:
+        # 调用方持有文档行锁。其他请求可能已经完成了旧页的分片。
+        if document.chunk_version != CHUNK_VERSION and document.parse_status in ("parsed", "no_text"):
+            self.dao.replace_chunks(document, split_pdf(self.dao.parsed_pages(document)))
+            document.chunk_version = CHUNK_VERSION
+
+    def list_chunks(self, document_id: UUID, limit: int, offset: int) -> Sequence[DocumentChunk]:
+        document = self.get_document(document_id)
+        if document.media_type != MEDIA_TYPES[".pdf"]:
+            raise UnsupportedFormat("当前仅支持查询 PDF 片段")
+        if document.chunk_version != CHUNK_VERSION and document.parse_status in ("parsed", "no_text"):
+            document = self.dao.get_document(document_id, for_update=True)
+            if document is None:
+                raise ResourceNotFound("文档不存在")
+            self._backfill_chunks(document)
+        return self.dao.list_chunks(document, limit, offset)
 
     def list_pages(self, document_id: UUID, limit: int, offset: int) -> Sequence[DocumentPage]:
         document = self.get_document(document_id)

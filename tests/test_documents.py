@@ -23,6 +23,7 @@ from sqlalchemy.exc import OperationalError
 
 from docqa.api.auth import current_user
 from docqa.dao.documents import DocumentDAO
+from docqa.documents.chunking import CHUNK_VERSION
 from docqa.documents.parsers.pdf import PARSER_VERSION, PdfParseError
 from docqa.infrastructure.database import sessions
 from docqa.main import app
@@ -191,6 +192,7 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
         encrypted.write(blank)
         blank_upload = await self.upload("空白.pdf", blank.getvalue())
         self.assertEqual(blank_upload.json()["parse_status"], "no_text")
+        self.assertEqual((await self.client.get(blank_upload.headers["location"] + "/chunks", headers=A)).json(), [])
         encrypted.encrypt("test-password", algorithm="RC4-128")
         content = BytesIO()
         encrypted.write(content)
@@ -206,6 +208,7 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(path + "/download", headers=A)).content, data)
         txt = await self.upload("说明.txt", b"notes")
         self.assertEqual(txt.json()["parse_status"], "not_parsed")
+        self.assertEqual((await self.client.get(txt.headers["location"] + "/chunks", headers=A)).status_code, 415)
         self.assertEqual((await self.client.post(txt.headers["location"] + "/parse", headers=A)).status_code, 415)
 
     async def test_parse_existing_pdf_and_retry_after_page_failure(self):
@@ -258,6 +261,47 @@ class DocumentAPITests(unittest.IsolatedAsyncioTestCase):
             for block in page["blocks"]:
                 x0, y0, x1, y1 = block["bbox"]
                 self.assertTrue(0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1)
+
+        chunks = (await self.client.get(path + "/chunks", headers=A)).json()
+        self.assertEqual(uploaded.json()["chunk_version"], CHUNK_VERSION)
+        self.assertEqual([c["chunk_number"] for c in chunks], list(range(1, len(chunks) + 1)))
+        self.assertEqual([c["text"] for c in chunks[:4]], pages[0]["text"].splitlines())
+        rows = [c for c in chunks if c["kind"] == "table"]
+        self.assertEqual([c["text"] for c in rows], [
+            "课程名称\t学分\t学时\n数据结构\t3.5\t56", "课程名称\t学分\t学时\n信息检索\t2.0\t32",
+        ])
+        self.assertEqual(rows[0]["sources"][0]["row_number"], 2)
+        scan = next(c for c in chunks if "申请期限为15日" in c["text"])
+        self.assertEqual({s["page_number"] for s in scan["sources"]}, {4})
+        for c in chunks:
+            for source in c["sources"]:
+                block = pages[source["page_number"] - 1]["blocks"][source["block_number"] - 1]
+                self.assertEqual(source["bbox"], block["bbox"])
+                self.assertNotIn("role", block)
+        self.assertEqual((await self.client.get(path + "/chunks?limit=1&offset=1", headers=A)).json(), chunks[1:2])
+        self.assertEqual((await self.client.get(path + "/chunks", headers=B)).status_code, 404)
+        self.assertEqual((await self.client.get(path + "/chunks")).status_code, 401)
+
+    async def test_chunk_backfill_uses_saved_pages_once(self):
+        uploaded = await self.upload("实验.pdf", (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes())
+        path = uploaded.headers["location"]
+        document_id = uploaded.json()["id"]
+        with psycopg.connect() as db:
+            db.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
+            db.execute("UPDATE documents SET chunk_version = NULL WHERE id = %s", (document_id,))
+        with patch("docqa.services.documents.extract_pages", side_effect=AssertionError("重复解析原件")):
+            responses = await asyncio.gather(*(self.client.get(path + "/chunks", headers=A) for _ in range(3)))
+            original = responses[0].json()
+            self.assertTrue(original)
+            self.assertTrue(all(r.status_code == 200 and r.json() == original for r in responses))
+            parsed = await self.client.post(path + "/parse", headers=A)
+            self.assertEqual(parsed.json()["chunk_version"], CHUNK_VERSION)
+            self.assertEqual((await self.client.get(path + "/chunks", headers=A)).json(), original)
+        self.assertEqual((await self.client.delete(path, headers=A)).status_code, 204)
+        self.assertEqual((await self.client.get(path + "/chunks", headers=A)).status_code, 404)
+        with psycopg.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM document_chunks WHERE document_id = %s",
+                                        (document_id,)).fetchone()[0], 0)
 
     async def test_upgrade_keeps_previous_pages_until_success(self):
         file = await self.upload("手册.pdf", (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes())

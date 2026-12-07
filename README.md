@@ -2,7 +2,7 @@
 
 本项目面向课程资料、实验手册和校内政策文件。师生可以选择课程或项目后提问，根据答案中的引用回到原文核对。
 
-当前可以通过 FastAPI 创建私有知识库、上传和管理文档。PDF 上传时会提取原生文字，在图片区域执行本地中英文 OCR，按物理页码保存正文、表格和位置。[PDF 解析优化记录](docs/PDF解析优化记录.md) · [后端实施 TODO](docs/后端实施TODO.md)
+当前可以通过 FastAPI 创建私有知识库、上传和管理文档。PDF 上传时会提取原生文字和图片中的文字，按物理页码保存正文与表格，并生成带来源位置的片段。[PDF 解析优化记录](docs/PDF解析优化记录.md) · [后端实施 TODO](docs/后端实施TODO.md)
 
 ## 启动本地开发环境
 
@@ -16,6 +16,7 @@ docker compose up -d --wait db
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/001_documents.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/002_pdf_pages.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/003_pdf_layout.sql
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/004_pdf_chunks.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
@@ -51,6 +52,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `GET /knowledge-bases/{id}/documents` | 分页列出文件，支持 `limit` 和 `offset` |
 | `GET /documents/{id}`、`GET /documents/{id}/download` | 查看元数据，或按当前文件名下载原始字节 |
 | `GET /documents/{id}/pages` | 按物理页码升序返回正文和带坐标的 `blocks`，支持 `limit`、`offset` |
+| `GET /documents/{id}/chunks` | 按原文顺序返回 PDF 片段与来源，支持 `limit`、`offset` |
 | `POST /documents/{id}/parse` | 为旧 PDF 补解析、升级旧结果或重试失败的解析。当前版本已有成功结果时直接复用 |
 | `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |
 | `DELETE /documents/{id}` | 删除原件与元数据，成功返回 204 |
@@ -69,6 +71,10 @@ curl -fsS http://127.0.0.1:8000/health/ready
 文件状态 `status=uploaded` 表示原件已保存。通过上传格式检查的 PDF 即使解析失败，首次上传仍返回 201。解析器第 2 版用 PyMuPDF 提取版面，RapidOCR 使用安装包自带模型在本机执行识别。上传仍会等待解析完成。对旧版成功结果调用补解析接口时，成功后原子替换页面并返回 `parser_version=2`，升级失败会保留旧页，原因可从 `parse_error` 查看。
 
 上传[五页版面样例](tests/fixtures/pdf-layouts.pdf)可以分别检查双栏、课程表、图文混排、中文扫描和空白页。每个块的 `kind` 为 `text`、`table` 或 `ocr`，`bbox` 是按显示页左上角计算的相对坐标 `[左, 上, 右, 下]`，取值 0 到 1。表格块提供 `rows`，OCR 块提供模型识别分数 `confidence`。识别为重复页眉或页脚的块带 `role`，仍可用于定位。历史页可先按原有的 `text` 展示。
+
+**PDF 基础分片。** `chunk_version=1` 按阅读顺序合并短文本，每段最多 512 个 Unicode 字符，片段之间无重叠。编号条款、实验和步骤标题另起一段。通常按页断开，遇到上一条款末尾的逗号、冒号或下一页开头的明确续文提示时可跨页。规则表格每个数据行生成一段，并重复第一行作为表头，超长数据行也保留完整。空白页、已标记的页眉页脚和单独的中文页码跳过。
+
+片段包含 `id`、文档内从 1 开始的 `chunk_number`、正文和 `sources`。每处来源记录物理页码，可用时还包含从 1 开始的块序号和块的相对矩形。表格另记数据行在原表中的行号，表头为第 1 行。访问旧 PDF 的片段列表时，会使用已保存的页文本补算一次。只有页文本的旧数据可定位到页。可用五页样例核对第一至第四条各占一段，课程表的数据行与表头同在一段，扫描通知的来源指向第 4 页。
 
 知识库和文件接口经应用内的路由网关处理。`@authenticated` 在读取表单前校验令牌，将用户 ID 存入请求级 `ContextVar`，请求结束后复位。每个用户只能访问自己的知识库和文件。令牌缺失或无效返回 401，文档不存在或属于其他用户均返回 404。令牌由本机文件管理，编辑后重启 API 生效。
 

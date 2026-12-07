@@ -9,6 +9,7 @@ from pydantic import BaseModel, StringConstraints
 
 from docqa.api.auth import authenticated, bearer
 from docqa.api.dependencies import Documents
+from docqa.documents.chunking import PdfChunk
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES
 from docqa.documents.parsers.pdf import PageBlock
 
@@ -67,12 +68,19 @@ class Document(FileName):
     page_count: int | None
     parse_error: str | None
     parser_version: int | None
+    chunk_version: int | None
 
 
 class DocumentPage(BaseModel):
     page_number: int
     text: str
     blocks: list[PageBlock]
+
+
+class DocumentChunk(PdfChunk):
+    id: UUID
+    document_id: UUID
+    chunk_number: int
 
 
 @router.post("/knowledge-bases", status_code=201, response_model=KnowledgeBase, summary="创建知识库")
@@ -126,6 +134,12 @@ def parse_pdf(document_id: UUID, service: Documents):
             response_model_exclude_none=True, summary="按页读取 PDF 正文和来源位置")
 def list_pages(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
     return service.list_pages(document_id, limit, offset)
+
+
+@router.get("/documents/{document_id}/chunks", response_model=list[DocumentChunk],
+            response_model_exclude_none=True, summary="按原文顺序读取 PDF 片段")
+def list_chunks(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
+    return service.list_chunks(document_id, limit, offset)
 
 
 @router.get("/documents/{document_id}/download", response_class=Response, summary="下载原件")
