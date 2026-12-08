@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-DOCX_PARSER_VERSION = 1
+DOCX_PARSER_VERSION = 2
 
 
 class DocxParseError(Exception):
@@ -80,6 +80,7 @@ class DocxParagraphBlock(BaseModel):
     style_id: str | None = None
     style_name: str | None = None
     heading_level: int | None = None
+    heading_source: Literal["outline", "style", "heuristic"] | None = None
     list_info: DocxListInfo | None = None
     source: Literal["body", "sdt", "textbox"] = "body"
     heading_path: list[str] = Field(default_factory=list)
@@ -105,11 +106,16 @@ class DocxTableBlock(BaseModel):
     section_index: int = 1
     text: str
     rows: list[list[str]]
+    filled_rows: list[list[str]] = Field(default_factory=list)
     cells: list[DocxTableCell] = Field(default_factory=list)
     header_row_count: int = 0
+    header_inferred: bool = False
+    caption: str | None = None
+    caption_block_index: int | None = None
     has_nested_tables: bool = False
     source: Literal["body", "sdt", "textbox"] = "body"
     heading_path: list[str] = Field(default_factory=list)
+    images: list[DocxImage] = Field(default_factory=list)
 
 
 DocxBlock = Annotated[DocxParagraphBlock | DocxTableBlock, Field(discriminator="kind")]
@@ -124,6 +130,7 @@ class ParsedDocx(BaseModel):
     footnotes: list[DocxNote] = Field(default_factory=list)
     endnotes: list[DocxNote] = Field(default_factory=list)
     images: list[DocxImage] = Field(default_factory=list)
+    skipped_toc_count: int = 0
     warnings: list[str] = Field(default_factory=list)
 
     @property

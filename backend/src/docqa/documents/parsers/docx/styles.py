@@ -1,15 +1,29 @@
-"""解析 styles.xml 样式继承与标题级别，以及 numbering.xml 多级自动编号。"""
+"""解析 styles.xml 样式继承、标题识别与 numbering.xml 多级自动编号。"""
 
 from dataclasses import dataclass
 import re
+from typing import Literal
 import xml.etree.ElementTree as ET
 
 from docqa.documents.parsers.docx.models import DocxListInfo
 from docqa.documents.parsers.docx.package import W_NS, qn
 
 HEADING_NAME_PATTERN = re.compile(r"^(?:heading|标题)\s*([1-9])$", re.IGNORECASE)
+TOC_STYLE_PATTERN = re.compile(r"^(?:toc\s*[1-9]?|toc\s*heading|table\s+of\s+contents|目录\s*[1-9]?|目录标题)$", re.IGNORECASE)
+CAPTION_STYLE_PATTERN = re.compile(r"^(?:caption|题注|表题|table\s*caption)$", re.IGNORECASE)
 TITLE_NAMES = {"title", "标题"}
 PLACEHOLDER_PATTERN = re.compile(r"%([1-9])")
+
+CHINESE_NUM = r"[〇零一二三四五六七八九十百千万两兩0-9]{1,8}"
+CHAPTER_HEADING = re.compile(rf"^第\s*{CHINESE_NUM}\s*章(?:\s+|$)")
+SECTION_HEADING = re.compile(rf"^第\s*{CHINESE_NUM}\s*[节節](?:\s+|$)")
+CN_TOP_HEADING = re.compile(r"^[一二三四五六七八九十百]+、[^\n]{1,36}$")
+CN_SUB_HEADING = re.compile(r"^[（(][一二三四五六七八九十百]+[）)][^\n]{1,36}$")
+NUMERIC_HEADING = re.compile(r"^(?P<num>\d+(?:\.\d+){1,3})[\s　]+[^\d\s][^\n]{0,44}$")
+LAB_HEADING = re.compile(rf"^(?:实验|實驗|任务|任務|项目|項目|模块|模塊)\s*{CHINESE_NUM}(?:[\s　：:、]+[^\n]{{1,36}})?$")
+SENTENCE_PUNCTUATION = re.compile(r"[。！？；;!?]")
+VISUAL_BLOCKED_PUNCTUATION = re.compile(r"[。！？；;，,：:!?]")
+PURE_NUMERIC_LINE = re.compile(r"^[\d\s./:%+-]+$")
 
 W_VAL = qn(W_NS, "val")
 W_STYLE_ID = qn(W_NS, "styleId")
@@ -31,6 +45,15 @@ def _int_attr(element: ET.Element | None, attr: str = W_VAL) -> int | None:
         return None
 
 
+def _bool_element(element: ET.Element | None) -> bool | None:
+    if element is None:
+        return None
+    raw = element.attrib.get(W_VAL)
+    if raw is None:
+        return True
+    return raw.lower() not in ("0", "false", "off")
+
+
 def _heading_from_label(label: str | None) -> int | None:
     if not label:
         return None
@@ -43,6 +66,59 @@ def _heading_from_label(label: str | None) -> int | None:
     return None
 
 
+def is_toc_style(style_id: str | None, style_name: str | None) -> bool:
+    for value in (style_name, style_id):
+        if value and TOC_STYLE_PATTERN.match(value.strip()):
+            return True
+    return False
+
+
+def is_caption_style(style_id: str | None, style_name: str | None) -> bool:
+    for value in (style_name, style_id):
+        if value and CAPTION_STYLE_PATTERN.match(value.strip()):
+            return True
+    return False
+
+
+def infer_heading_level(
+    text: str,
+    *,
+    is_bold: bool,
+    font_size: int | None,
+    body_font_size: int | None,
+    has_list_info: bool,
+) -> int | None:
+    """当段落未设置内置标题样式或大纲级别时，结合中文结构与视觉特征推断标题级别。"""
+    cleaned = text.strip()
+    if not cleaned or "\n" in cleaned or len(cleaned) > 64:
+        return None
+    if SENTENCE_PUNCTUATION.search(cleaned):
+        return None
+
+    if CHAPTER_HEADING.match(cleaned):
+        return 1
+    if SECTION_HEADING.match(cleaned):
+        return 2
+    if LAB_HEADING.match(cleaned) and len(cleaned) <= 44:
+        return 2
+    if CN_TOP_HEADING.match(cleaned) and cleaned.count("、") == 1:
+        return 2
+    if CN_SUB_HEADING.match(cleaned):
+        return 3
+    num_match = NUMERIC_HEADING.match(cleaned)
+    if num_match:
+        return min(num_match.group("num").count(".") + 1, 6)
+
+    if has_list_info or len(cleaned) > 40 or VISUAL_BLOCKED_PUNCTUATION.search(cleaned) or PURE_NUMERIC_LINE.match(cleaned):
+        return None
+
+    if font_size is not None and body_font_size is not None and font_size >= body_font_size + 4:
+        return 1 if font_size >= body_font_size + 10 else 2
+    if is_bold and (font_size is None or body_font_size is None or font_size >= body_font_size):
+        return 3
+    return None
+
+
 @dataclass(frozen=True)
 class StyleDef:
     style_id: str
@@ -51,28 +127,50 @@ class StyleDef:
     outline_level: int | None
     num_id: int | None
     ilvl: int | None
+    bold: bool | None = None
+    font_size: int | None = None
 
 
 @dataclass(frozen=True)
 class ResolvedStyle:
     style_name: str | None = None
     heading_level: int | None = None
+    heading_source: Literal["outline", "style"] | None = None
     num_id: int | None = None
     ilvl: int | None = None
+    bold: bool | None = None
+    font_size: int | None = None
+
+
+def _read_rpr_visual(rpr: ET.Element | None) -> tuple[bool | None, int | None]:
+    if rpr is None:
+        return None, None
+    bold = _bool_element(rpr.find(qn(W_NS, "b")))
+    size = _int_attr(rpr.find(qn(W_NS, "sz")))
+    return bold, size
 
 
 class StyleCatalog:
-    """维护段落样式的继承关系，支持大纲级别与编号属性查找。"""
+    """维护段落样式的继承关系，支持大纲级别、编号与默认字号查找。"""
 
-    def __init__(self, styles: dict[str, StyleDef]):
+    def __init__(self, styles: dict[str, StyleDef], default_font_size: int | None = None):
         self._styles = styles
+        self.default_font_size = default_font_size
         self._resolved: dict[str, ResolvedStyle] = {}
 
     @classmethod
     def from_xml(cls, root: ET.Element | None) -> "StyleCatalog":
         styles: dict[str, StyleDef] = {}
+        default_font_size: int | None = None
         if root is None:
             return cls(styles)
+
+        doc_defaults = root.find(qn(W_NS, "docDefaults"))
+        if doc_defaults is not None:
+            rpr_default = doc_defaults.find(qn(W_NS, "rPrDefault"))
+            rpr = rpr_default.find(qn(W_NS, "rPr")) if rpr_default is not None else None
+            _, default_font_size = _read_rpr_visual(rpr)
+
         for style_el in root.findall(qn(W_NS, "style")):
             style_type = style_el.attrib.get(W_TYPE, "paragraph")
             if style_type != "paragraph":
@@ -85,6 +183,7 @@ class StyleCatalog:
             ppr = style_el.find(qn(W_NS, "pPr"))
             outline_level = _int_attr(ppr.find(qn(W_NS, "outlineLvl"))) if ppr is not None else None
             num_id, ilvl = _read_num_pr(ppr)
+            bold, font_size = _read_rpr_visual(style_el.find(qn(W_NS, "rPr")))
             styles[style_id] = StyleDef(
                 style_id=style_id,
                 name=name_el.attrib.get(W_VAL) if name_el is not None else None,
@@ -92,12 +191,14 @@ class StyleCatalog:
                 outline_level=outline_level,
                 num_id=num_id,
                 ilvl=ilvl,
+                bold=bold,
+                font_size=font_size,
             )
-        return cls(styles)
+        return cls(styles, default_font_size=default_font_size)
 
     def resolve(self, style_id: str | None) -> ResolvedStyle:
         if not style_id:
-            return ResolvedStyle()
+            return ResolvedStyle(font_size=self.default_font_size)
         if style_id in self._resolved:
             return self._resolved[style_id]
 
@@ -113,7 +214,13 @@ class StyleCatalog:
             current_id = item.based_on
 
         if not chain:
-            resolved = ResolvedStyle(style_name=None, heading_level=_heading_from_label(style_id))
+            level = _heading_from_label(style_id)
+            resolved = ResolvedStyle(
+                style_name=None,
+                heading_level=level,
+                heading_source="style" if level is not None else None,
+                font_size=self.default_font_size,
+            )
             self._resolved[style_id] = resolved
             return resolved
 
@@ -121,38 +228,60 @@ class StyleCatalog:
         outline_raw = next((item.outline_level for item in chain if item.outline_level is not None), None)
         if outline_raw is not None:
             heading_level = outline_raw + 1 if 0 <= outline_raw <= 8 else None
+            heading_source: Literal["outline", "style"] | None = "outline" if heading_level is not None else None
         else:
             heading_level = next(
                 (level for item in chain if (level := _heading_from_label(item.name) or _heading_from_label(item.style_id)) is not None),
                 None,
             )
+            heading_source = "style" if heading_level is not None else None
 
         num_id = next((item.num_id for item in chain if item.num_id is not None), None)
         ilvl = next((item.ilvl for item in chain if item.ilvl is not None), None)
-        resolved = ResolvedStyle(style_name=style_name, heading_level=heading_level, num_id=num_id, ilvl=ilvl)
+        bold = next((item.bold for item in chain if item.bold is not None), None)
+        font_size = next((item.font_size for item in chain if item.font_size is not None), self.default_font_size)
+        resolved = ResolvedStyle(
+            style_name=style_name,
+            heading_level=heading_level,
+            heading_source=heading_source,
+            num_id=num_id,
+            ilvl=ilvl,
+            bold=bold,
+            font_size=font_size,
+        )
         self._resolved[style_id] = resolved
         return resolved
 
-    def paragraph_props(self, ppr: ET.Element | None) -> tuple[str | None, str | None, int | None, int | None, int | None]:
-        """提取段落的 style_id、style_name、heading_level、num_id 和 ilvl。"""
+    def paragraph_props(
+        self,
+        ppr: ET.Element | None,
+    ) -> tuple[str | None, str | None, int | None, Literal["outline", "style"] | None, int | None, int | None, bool | None, int | None]:
+        """提取段落样式、显式标题级别、编号属性及继承的粗体/字号。"""
         style_id = None
         direct_outline = None
         direct_num_id, direct_ilvl = _read_num_pr(ppr)
+        p_bold: bool | None = None
+        p_size: int | None = None
         if ppr is not None:
             pstyle = ppr.find(qn(W_NS, "pStyle"))
             if pstyle is not None:
                 style_id = pstyle.attrib.get(W_VAL)
             direct_outline = _int_attr(ppr.find(qn(W_NS, "outlineLvl")))
+            p_bold, p_size = _read_rpr_visual(ppr.find(qn(W_NS, "rPr")))
 
         resolved = self.resolve(style_id)
         if direct_outline is not None:
             heading_level = direct_outline + 1 if 0 <= direct_outline <= 8 else None
+            heading_source: Literal["outline", "style"] | None = "outline" if heading_level is not None else None
         else:
             heading_level = resolved.heading_level
+            heading_source = resolved.heading_source
 
         num_id = direct_num_id if direct_num_id is not None else resolved.num_id
         ilvl = direct_ilvl if direct_ilvl is not None else (resolved.ilvl if resolved.ilvl is not None else 0)
-        return style_id, resolved.style_name, heading_level, num_id, ilvl
+        bold = p_bold if p_bold is not None else resolved.bold
+        font_size = p_size if p_size is not None else resolved.font_size
+        return style_id, resolved.style_name, heading_level, heading_source, num_id, ilvl, bold, font_size
 
 
 def _read_num_pr(ppr: ET.Element | None) -> tuple[int | None, int | None]:

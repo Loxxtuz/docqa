@@ -1,5 +1,6 @@
-"""DOCX 主解析流程：正文块、修订、域代码、文本框、脚注与页眉页脚。"""
+"""DOCX 主解析流程：正文块、修订、域代码、隐藏文本、目录过滤、公式、文本框与脚注。"""
 
+from collections import Counter
 from dataclasses import dataclass, field
 import re
 from typing import Literal
@@ -18,6 +19,7 @@ from docqa.documents.parsers.docx.models import (
     DocxTableBlock,
     ParsedDocx,
 )
+from docqa.documents.parsers.docx.omml import M_NS, render_omml
 from docqa.documents.parsers.docx.package import (
     A_NS,
     MC_NS,
@@ -30,20 +32,41 @@ from docqa.documents.parsers.docx.package import (
     local_name,
     qn,
 )
-from docqa.documents.parsers.docx.styles import NumberingCatalog, NumberingTracker, StyleCatalog
+from docqa.documents.parsers.docx.styles import (
+    NumberingCatalog,
+    NumberingTracker,
+    StyleCatalog,
+    infer_heading_level,
+    is_caption_style,
+    is_toc_style,
+)
 from docqa.documents.parsers.docx.tables import parse_table_element
 
+W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
 R_ID = qn(R_NS, "id")
 R_EMBED = qn(R_NS, "embed")
 R_LINK = qn(R_NS, "link")
 W_ID = qn(W_NS, "id")
+W_VAL = qn(W_NS, "val")
 W_TYPE = qn(W_NS, "type")
 W_ANCHOR = qn(W_NS, "anchor")
 W_FLD_CHAR_TYPE = qn(W_NS, "fldCharType")
+W14_VAL = qn(W14_NS, "val")
 
 SKIP_NOTE_TYPES = {"separator", "continuationseparator", "continuationnotice"}
-SKIP_ELEMENTS = {"pPr", "rPr", "del", "moveFrom", "instrText", "delInstrText", "delText", "bookmarkStart", "bookmarkEnd", "proofErr", "commentRangeStart", "commentRangeEnd", "commentReference"}
+SKIP_ELEMENTS = {
+    "pPr", "rPr", "del", "moveFrom", "delInstrText", "delText",
+    "bookmarkStart", "bookmarkEnd", "proofErr",
+    "commentRangeStart", "commentRangeEnd", "commentReference",
+}
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+TOC_FIELD_PATTERN = re.compile(r"^\s*TOC\b", re.IGNORECASE)
+TABLE_CAPTION_PATTERN = re.compile(
+    r"^(?:(?:附)?表\s*[〇零一二三四五六七八九十百0-9]+(?:[.．-]\d+)*(?:[\s　：:、]+[^。！？；;!?]+)?|"
+    r"Table\s+\d+(?:[.-]\d+)*(?:[\s:.-]+[^\n]+)?|"
+    r"[^。！？；;!?]{2,40}(?:课程|学分|安排|统计|评分|对照|汇总|考核|一览|明细)表)$",
+    re.IGNORECASE,
+)
 
 
 def _clean_text(text: str) -> str:
@@ -61,6 +84,83 @@ def _strip_paragraph_text(text: str) -> str:
     return "\n".join(lines)
 
 
+def _is_enabled(element: ET.Element | None) -> bool:
+    if element is None:
+        return False
+    val = (element.attrib.get(W_VAL) or "true").lower()
+    return val not in ("0", "false", "off")
+
+
+def _run_is_hidden(run_el: ET.Element) -> bool:
+    rpr = run_el.find(qn(W_NS, "rPr"))
+    if rpr is None:
+        return False
+    return _is_enabled(rpr.find(qn(W_NS, "vanish"))) or _is_enabled(rpr.find(qn(W_NS, "webHidden")))
+
+
+def _run_visual_props(run_el: ET.Element, default_bold: bool | None, default_size: int | None) -> tuple[bool, int | None]:
+    rpr = run_el.find(qn(W_NS, "rPr"))
+    bold = default_bold
+    size = default_size
+    if rpr is not None:
+        b_el = rpr.find(qn(W_NS, "b"))
+        if b_el is not None:
+            bold = _is_enabled(b_el)
+        sz_el = rpr.find(qn(W_NS, "sz"))
+        if sz_el is not None:
+            raw = sz_el.attrib.get(W_VAL)
+            if raw and raw.isdigit():
+                size = int(raw)
+    return bool(bold), size
+
+
+def _is_toc_sdt(sdt_el: ET.Element) -> bool:
+    sdt_pr = sdt_el.find(qn(W_NS, "sdtPr"))
+    if sdt_pr is None:
+        return False
+    doc_part = sdt_pr.find(qn(W_NS, "docPartObj"))
+    if doc_part is not None:
+        gallery = doc_part.find(qn(W_NS, "docPartGallery"))
+        if gallery is not None and (gallery.attrib.get(W_VAL) or "").strip().lower() == "table of contents":
+            return True
+    alias = sdt_pr.find(qn(W_NS, "alias"))
+    if alias is not None and (alias.attrib.get(W_VAL) or "").strip().lower() in ("table of contents", "目录"):
+        return True
+    return False
+
+
+def _sdt_checkbox_symbol(sdt_el: ET.Element) -> str | None:
+    sdt_pr = sdt_el.find(qn(W_NS, "sdtPr"))
+    if sdt_pr is None:
+        return None
+    checkbox = sdt_pr.find(qn(W14_NS, "checkbox"))
+    if checkbox is None:
+        return None
+    checked = checkbox.find(qn(W14_NS, "checked"))
+    is_checked = checked is not None and (checked.attrib.get(W14_VAL) or "0") in ("1", "true")
+    return "☑" if is_checked else "☐"
+
+
+def _legacy_checkbox_symbol(fld_char_el: ET.Element) -> str | None:
+    ff_data = fld_char_el.find(qn(W_NS, "ffData"))
+    if ff_data is None:
+        return None
+    checkbox = ff_data.find(qn(W_NS, "checkBox"))
+    if checkbox is None:
+        return None
+    checked = checkbox.find(qn(W_NS, "checked"))
+    default = checkbox.find(qn(W_NS, "default"))
+    active = _is_enabled(checked) if checked is not None else _is_enabled(default)
+    return "☑" if active else "☐"
+
+
+@dataclass
+class _FieldFrame:
+    in_instruction: bool = True
+    instr_parts: list[str] = field(default_factory=list)
+    suppress_result: bool = False
+
+
 @dataclass
 class _ParagraphExtraction:
     text_parts: list[str] = field(default_factory=list)
@@ -68,11 +168,29 @@ class _ParagraphExtraction:
     note_refs: list[DocxNoteRef] = field(default_factory=list)
     images: list[DocxImage] = field(default_factory=list)
     textboxes: list[ET.Element] = field(default_factory=list)
-    field_stack: list[bool] = field(default_factory=list)
+    field_stack: list[_FieldFrame] = field(default_factory=list)
+    bold_chars: int = 0
+    visible_chars: int = 0
+    size_counts: Counter[int] = field(default_factory=Counter)
+    skipped_toc_field: bool = False
 
     @property
     def in_field_instruction(self) -> bool:
-        return bool(self.field_stack and self.field_stack[-1])
+        return bool(self.field_stack and self.field_stack[-1].in_instruction)
+
+    @property
+    def suppress_field_result(self) -> bool:
+        return any(frame.suppress_result for frame in self.field_stack)
+
+    @property
+    def all_bold(self) -> bool:
+        return self.visible_chars > 0 and self.bold_chars == self.visible_chars
+
+    @property
+    def dominant_font_size(self) -> int | None:
+        if not self.size_counts:
+            return None
+        return self.size_counts.most_common(1)[0][0]
 
 
 class _DocxParser:
@@ -96,7 +214,9 @@ class _DocxParser:
         self.all_images: list[DocxImage] = []
         self.headers: list[DocxHeaderFooter] = []
         self.footers: list[DocxHeaderFooter] = []
+        self.skipped_toc_count = 0
         self._seen_hf: set[tuple[str, int, str]] = set()
+        self._body_font_size: int | None = self.styles.default_font_size
 
         self._block_index = 0
         self._paragraph_index = 0
@@ -111,6 +231,7 @@ class _DocxParser:
         if body is None:
             raise DocxParseError("DOCX 主文档缺少正文节点 w:body")
 
+        self._body_font_size = self._estimate_body_font_size(body)
         self._walk_container(body, source="body", track_sections=True)
 
         return ParsedDocx(
@@ -122,8 +243,32 @@ class _DocxParser:
             footnotes=self.footnotes,
             endnotes=self.endnotes,
             images=self.all_images,
+            skipped_toc_count=self.skipped_toc_count,
             warnings=self.warnings,
         )
+
+    def _estimate_body_font_size(self, body: ET.Element) -> int:
+        """按正文字符加权统计文档基础字号（单位半磅），用于区分大字号标题。"""
+        counts: Counter[int] = Counter()
+        for child in body:
+            if local_name(child.tag) != "p":
+                continue
+            ppr = child.find(qn(W_NS, "pPr"))
+            _, _, heading_level, _, _, _, _, style_size = self.styles.paragraph_props(ppr)
+            if heading_level is not None:
+                continue
+            for run in child.findall(qn(W_NS, "r")):
+                if _run_is_hidden(run):
+                    continue
+                _, size = _run_visual_props(run, None, style_size)
+                if size is None:
+                    continue
+                chars = sum(len((t.text or "").strip()) for t in run.findall(qn(W_NS, "t")))
+                if chars:
+                    counts[size] += chars
+        if counts:
+            return counts.most_common(1)[0][0]
+        return self.styles.default_font_size or 21
 
     def _current_heading_path(self) -> list[str]:
         return [title for _, title in self._heading_stack]
@@ -153,6 +298,9 @@ class _DocxParser:
             elif tag == "tbl":
                 self._handle_table(child, source=source)
             elif tag == "sdt":
+                if _is_toc_sdt(child):
+                    self.skipped_toc_count += 1
+                    continue
                 content = child.find(qn(W_NS, "sdtContent"))
                 if content is not None:
                     inner_source: Literal["body", "sdt", "textbox"] = "textbox" if source == "textbox" else "sdt"
@@ -164,8 +312,14 @@ class _DocxParser:
 
     def _handle_paragraph(self, p_el: ET.Element, *, source: Literal["body", "sdt", "textbox"]) -> None:
         ppr = p_el.find(qn(W_NS, "pPr"))
-        style_id, style_name, heading_level, num_id, ilvl = self.styles.paragraph_props(ppr)
-        extracted = self._extract_paragraph(p_el, self.main_rels)
+        style_id, style_name, heading_level, heading_source, num_id, ilvl, style_bold, style_size = self.styles.paragraph_props(ppr)
+        if is_toc_style(style_id, style_name):
+            self.skipped_toc_count += 1
+            return
+
+        extracted = self._extract_paragraph(p_el, self.main_rels, default_bold=style_bold, default_size=style_size)
+        if extracted.skipped_toc_field:
+            self.skipped_toc_count += 1
         text = _strip_paragraph_text("".join(extracted.text_parts))
 
         list_info = None
@@ -173,6 +327,22 @@ class _DocxParser:
             list_info = self.numbering.next_info(num_id, ilvl)
 
         if text or extracted.images:
+            effective_level: int | None = heading_level if source != "textbox" else None
+            effective_source: Literal["outline", "style", "heuristic"] | None = heading_source if effective_level is not None else None
+
+            # 未设置内置标题样式或大纲级别时，针对正文和内容控件启用中文字段与视觉标题推断。
+            if effective_level is None and source != "textbox" and text and not is_caption_style(style_id, style_name):
+                inferred = infer_heading_level(
+                    text,
+                    is_bold=extracted.all_bold,
+                    font_size=extracted.dominant_font_size,
+                    body_font_size=self._body_font_size,
+                    has_list_info=list_info is not None,
+                )
+                if inferred is not None and not TABLE_CAPTION_PATTERN.match(text):
+                    effective_level = inferred
+                    effective_source = "heuristic"
+
             self._block_index += 1
             self._paragraph_index += 1
             block_index = self._block_index
@@ -181,9 +351,8 @@ class _DocxParser:
                 image.block_index = block_index
                 self.all_images.append(image)
 
-            # 仅主文档与内容控件中的标题更新章节路径，避免浮动文本框打乱正文层级。
-            if heading_level is not None and source != "textbox":
-                ancestor_path = [title for lvl, title in self._heading_stack if lvl < heading_level]
+            if effective_level is not None:
+                ancestor_path = [title for lvl, title in self._heading_stack if lvl < effective_level]
             else:
                 ancestor_path = self._current_heading_path()
 
@@ -194,7 +363,8 @@ class _DocxParser:
                 text=text,
                 style_id=style_id,
                 style_name=style_name,
-                heading_level=heading_level if source != "textbox" else None,
+                heading_level=effective_level,
+                heading_source=effective_source,
                 list_info=list_info,
                 source=source,
                 heading_path=ancestor_path,
@@ -203,38 +373,64 @@ class _DocxParser:
                 images=extracted.images,
             )
             self.blocks.append(block)
-            if heading_level is not None and source != "textbox" and text:
-                self._push_heading(heading_level, block.display_text)
+            if effective_level is not None and text:
+                self._push_heading(effective_level, block.display_text)
 
         for txbx in extracted.textboxes:
             self._walk_container(txbx, source="textbox", track_sections=False)
 
+    def _find_preceding_table_caption(self, source: Literal["body", "sdt", "textbox"]) -> tuple[str | None, int | None]:
+        if not self.blocks:
+            return None, None
+        prev = self.blocks[-1]
+        if prev.kind != "paragraph" or prev.section_index != self._section_index or prev.source != source:
+            return None, None
+        candidate = prev.display_text.strip()
+        if not candidate or len(candidate) > 80 or "\n" in candidate:
+            return None, None
+        if is_caption_style(prev.style_id, prev.style_name) or TABLE_CAPTION_PATTERN.match(candidate):
+            return candidate, prev.block_index
+        return None, None
+
     def _handle_table(self, tbl_el: ET.Element, *, source: Literal["body", "sdt", "textbox"]) -> None:
-        rows, cells, header_row_count, has_nested_tables, table_text = parse_table_element(
+        parsed_table = parse_table_element(
             tbl_el,
             lambda tc: self._extract_cell_text(tc, self.main_rels),
         )
-        if not rows or (not table_text and not any(cell.text for cell in cells)):
+        if not parsed_table.rows or (not parsed_table.table_text and not any(cell.text for cell in parsed_table.cells) and not parsed_table.images):
             return
+        caption, caption_block_index = self._find_preceding_table_caption(source)
         self._block_index += 1
         self._table_index += 1
+        block_index = self._block_index
+
+        for image in parsed_table.images:
+            image.block_index = block_index
+            self.all_images.append(image)
+
         self.blocks.append(
             DocxTableBlock(
-                block_index=self._block_index,
+                block_index=block_index,
                 table_index=self._table_index,
                 section_index=self._section_index,
-                text=table_text,
-                rows=rows,
-                cells=cells,
-                header_row_count=header_row_count,
-                has_nested_tables=has_nested_tables,
+                text=parsed_table.table_text,
+                rows=parsed_table.rows,
+                filled_rows=parsed_table.filled_rows,
+                cells=parsed_table.cells,
+                header_row_count=parsed_table.header_row_count,
+                header_inferred=parsed_table.header_inferred,
+                caption=caption,
+                caption_block_index=caption_block_index,
+                has_nested_tables=parsed_table.has_nested_tables,
                 source=source,
                 heading_path=self._current_heading_path(),
+                images=parsed_table.images,
             )
         )
 
-    def _extract_cell_text(self, tc_el: ET.Element, rels: dict[str, Relationship]) -> tuple[str, bool]:
+    def _extract_cell_text(self, tc_el: ET.Element, rels: dict[str, Relationship]) -> tuple[str, bool, list[DocxImage]]:
         lines: list[str] = []
+        cell_images: list[DocxImage] = []
         has_nested = False
 
         def walk_cell(container: ET.Element) -> None:
@@ -246,16 +442,24 @@ class _DocxParser:
                     para_text = _strip_paragraph_text("".join(extracted.text_parts))
                     if para_text:
                         lines.append(para_text)
+                    if extracted.images:
+                        cell_images.extend(extracted.images)
                     for txbx in extracted.textboxes:
                         walk_cell(txbx)
                 elif tag == "tbl":
                     has_nested = True
-                    nested_rows, _, _, _, _ = parse_table_element(child, lambda nested_tc: self._extract_cell_text(nested_tc, rels))
-                    for nested_row in nested_rows:
+                    nested = parse_table_element(child, lambda nested_tc: self._extract_cell_text(nested_tc, rels))
+                    if nested.images:
+                        cell_images.extend(nested.images)
+                    for nested_row in nested.rows:
                         rendered = " | ".join(cell.replace("\n", " ").strip() for cell in nested_row if cell.strip())
                         if rendered:
                             lines.append(rendered)
                 elif tag == "sdt":
+                    symbol = _sdt_checkbox_symbol(child)
+                    if symbol is not None:
+                        lines.append(symbol)
+                        continue
                     content = child.find(qn(W_NS, "sdtContent"))
                     if content is not None:
                         walk_cell(content)
@@ -263,29 +467,51 @@ class _DocxParser:
                     walk_cell(child)
 
         walk_cell(tc_el)
-        return "\n".join(lines), has_nested
+        return "\n".join(lines), has_nested, cell_images
 
-    def _extract_paragraph(self, p_el: ET.Element, rels: dict[str, Relationship]) -> _ParagraphExtraction:
+    def _extract_paragraph(
+        self,
+        p_el: ET.Element,
+        rels: dict[str, Relationship],
+        *,
+        default_bold: bool | None = None,
+        default_size: int | None = None,
+    ) -> _ParagraphExtraction:
         state = _ParagraphExtraction()
-        self._walk_inline(p_el, rels, state)
+        self._walk_inline(p_el, rels, state, default_bold=default_bold, default_size=default_size)
         return state
 
-    def _walk_inline(self, node: ET.Element, rels: dict[str, Relationship], state: _ParagraphExtraction) -> None:
+    def _walk_inline(
+        self,
+        node: ET.Element,
+        rels: dict[str, Relationship],
+        state: _ParagraphExtraction,
+        *,
+        default_bold: bool | None = None,
+        default_size: int | None = None,
+    ) -> None:
         for child in node:
             tag = local_name(child.tag)
             if tag in SKIP_ELEMENTS:
+                continue
+            if child.tag in (qn(M_NS, "oMath"), qn(M_NS, "oMathPara")):
+                if not state.in_field_instruction and not state.suppress_field_result:
+                    formula = render_omml(child)
+                    if formula:
+                        state.text_parts.append(formula)
+                        state.visible_chars += sum(1 for ch in formula if not ch.isspace())
                 continue
             if tag == "AlternateContent" and child.tag == qn(MC_NS, "AlternateContent"):
                 choice = child.find(qn(MC_NS, "Choice"))
                 branch = choice if choice is not None else child.find(qn(MC_NS, "Fallback"))
                 if branch is not None:
-                    self._walk_inline(branch, rels, state)
+                    self._walk_inline(branch, rels, state, default_bold=default_bold, default_size=default_size)
                 continue
             if tag == "r":
-                self._walk_run(child, rels, state)
+                self._walk_run(child, rels, state, default_bold=default_bold, default_size=default_size)
             elif tag == "hyperlink":
                 before = len(state.text_parts)
-                self._walk_inline(child, rels, state)
+                self._walk_inline(child, rels, state, default_bold=default_bold, default_size=default_size)
                 link_text = _strip_paragraph_text("".join(state.text_parts[before:]))
                 rel_id = child.attrib.get(R_ID)
                 anchor = child.attrib.get(W_ANCHOR)
@@ -297,20 +523,42 @@ class _DocxParser:
                     is_external = rel.is_external
                 elif anchor:
                     target = f"#{anchor}"
-                if link_text or target:
+                if (link_text or target) and not state.suppress_field_result:
                     state.hyperlinks.append(DocxHyperlink(text=link_text, target=target, is_external=is_external))
             elif tag == "sdt":
+                symbol = _sdt_checkbox_symbol(child)
+                if symbol is not None:
+                    if not state.in_field_instruction and not state.suppress_field_result:
+                        state.text_parts.append(symbol)
+                    continue
                 content = child.find(qn(W_NS, "sdtContent"))
                 if content is not None:
-                    self._walk_inline(content, rels, state)
-            elif tag in ("ins", "moveTo", "smartTag", "fldSimple", "customXml"):
-                self._walk_inline(child, rels, state)
+                    self._walk_inline(content, rels, state, default_bold=default_bold, default_size=default_size)
+            elif tag == "fldSimple":
+                instr = child.attrib.get(qn(W_NS, "instr")) or ""
+                if TOC_FIELD_PATTERN.match(instr):
+                    state.skipped_toc_field = True
+                    continue
+                self._walk_inline(child, rels, state, default_bold=default_bold, default_size=default_size)
+            elif tag in ("ins", "moveTo", "smartTag", "customXml"):
+                self._walk_inline(child, rels, state, default_bold=default_bold, default_size=default_size)
             elif tag == "txbxContent":
                 state.textboxes.append(child)
             elif tag in ("drawing", "pict"):
                 self._extract_drawing_elements(child, rels, state)
 
-    def _walk_run(self, run_el: ET.Element, rels: dict[str, Relationship], state: _ParagraphExtraction) -> None:
+    def _walk_run(
+        self,
+        run_el: ET.Element,
+        rels: dict[str, Relationship],
+        state: _ParagraphExtraction,
+        *,
+        default_bold: bool | None = None,
+        default_size: int | None = None,
+    ) -> None:
+        if _run_is_hidden(run_el):
+            return
+        is_bold, font_size = _run_visual_props(run_el, default_bold, default_size)
         for child in run_el:
             tag = local_name(child.tag)
             if tag in SKIP_ELEMENTS:
@@ -318,17 +566,35 @@ class _DocxParser:
             if tag == "fldChar":
                 fld_type = (child.attrib.get(W_FLD_CHAR_TYPE) or "").lower()
                 if fld_type == "begin":
-                    state.field_stack.append(True)
+                    checkbox = _legacy_checkbox_symbol(child)
+                    if checkbox is not None and not state.suppress_field_result:
+                        state.text_parts.append(checkbox)
+                    state.field_stack.append(_FieldFrame())
                 elif fld_type == "separate" and state.field_stack:
-                    state.field_stack[-1] = False
+                    frame = state.field_stack[-1]
+                    frame.in_instruction = False
+                    if TOC_FIELD_PATTERN.match("".join(frame.instr_parts)):
+                        frame.suppress_result = True
+                        state.skipped_toc_field = True
                 elif fld_type == "end" and state.field_stack:
                     state.field_stack.pop()
                 continue
-            if state.in_field_instruction:
+            if tag == "instrText":
+                if state.field_stack and child.text:
+                    state.field_stack[-1].instr_parts.append(child.text)
+                continue
+            if state.in_field_instruction or state.suppress_field_result:
                 continue
             if tag == "t":
                 if child.text:
                     state.text_parts.append(child.text)
+                    non_ws = sum(1 for ch in child.text if not ch.isspace())
+                    if non_ws:
+                        state.visible_chars += non_ws
+                        if is_bold:
+                            state.bold_chars += non_ws
+                        if font_size is not None:
+                            state.size_counts[font_size] += non_ws
             elif tag == "tab":
                 state.text_parts.append("\t")
             elif tag in ("br", "cr"):
@@ -349,7 +615,7 @@ class _DocxParser:
                 choice = child.find(qn(MC_NS, "Choice"))
                 branch = choice if choice is not None else child.find(qn(MC_NS, "Fallback"))
                 if branch is not None:
-                    self._walk_inline(branch, rels, state)
+                    self._walk_inline(branch, rels, state, default_bold=default_bold, default_size=default_size)
             elif tag in ("drawing", "pict"):
                 self._extract_drawing_elements(child, rels, state)
 
@@ -504,9 +770,9 @@ class _DocxParser:
                     for txbx in extracted.textboxes:
                         walk(txbx)
                 elif tag == "tbl":
-                    _, _, _, _, table_text = parse_table_element(child, lambda tc: self._extract_cell_text(tc, rels))
-                    if table_text:
-                        lines.append(table_text)
+                    nested = parse_table_element(child, lambda tc: self._extract_cell_text(tc, rels))
+                    if nested.table_text:
+                        lines.append(nested.table_text)
                 elif tag == "sdt":
                     content = child.find(qn(W_NS, "sdtContent"))
                     if content is not None:

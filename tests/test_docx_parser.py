@@ -40,6 +40,8 @@ def build_docx(
 ) -> bytes:
     document_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
             xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
             xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
@@ -517,6 +519,129 @@ class DocxParserBasicTests(unittest.TestCase):
         payload = build_docx("<w:p><w:r><w:t>课程通知</w:t></w:r></w:p>")
         self.assertIsNone(validate_content("notice.docx", payload))
         self.assertEqual(parse_docx(payload).text, "课程通知")
+
+    def test_hidden_text_and_toc_are_filtered_out(self):
+        styles_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="toc 1"/></w:style>
+</w:styles>
+"""
+        body_xml = """
+<w:sdt>
+  <w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr>
+  <w:sdtContent><w:p><w:r><w:t>第一章 总则 ...... 1</w:t></w:r></w:p></w:sdtContent>
+</w:sdt>
+<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:t>第二章 附则 ...... 5</w:t></w:r></w:p>
+<w:p>
+  <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+  <w:r><w:instrText> TOC \\o "1-3" \\h </w:instrText></w:r>
+  <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+  <w:r><w:t>第三章 成绩 ...... 8</w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+</w:p>
+<w:p>
+  <w:r><w:t>公开条款：</w:t></w:r>
+  <w:r><w:rPr><w:vanish/></w:rPr><w:t>内部批注不可泄露</w:t></w:r>
+  <w:r><w:rPr><w:vanish w:val="false"/></w:rPr><w:t>按时提交报告。</w:t></w:r>
+</w:p>
+"""
+        parsed = parse_docx(build_docx(body_xml, styles_xml=styles_xml))
+        self.assertEqual(parsed.skipped_toc_count, 3)
+        self.assertEqual(len(parsed.blocks), 1)
+        self.assertEqual(parsed.blocks[0].text, "公开条款：按时提交报告。")
+        self.assertNotIn("内部批注", parsed.text)
+        self.assertNotIn("......", parsed.text)
+
+    def test_omml_math_and_form_checkboxes(self):
+        body_xml = """
+<w:p>
+  <w:r><w:t>综合成绩公式：</w:t></w:r>
+  <m:oMath>
+    <m:r><m:t>S=</m:t></m:r>
+    <m:f><m:num><m:r><m:t>a+b</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>
+    <m:r><m:t>+</m:t></m:r>
+    <m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>
+    <m:r><m:t>+</m:t></m:r>
+    <m:rad><m:e><m:r><m:t>n</m:t></m:r></m:e></m:rad>
+  </m:oMath>
+</w:p>
+<w:p>
+  <w:sdt>
+    <w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr>
+    <w:sdtContent><w:r><w:t>☑</w:t></w:r></w:sdtContent>
+  </w:sdt>
+  <w:r><w:t> 缓考申请 </w:t></w:r>
+  <w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:default w:val="0"/></w:checkBox></w:ffData></w:fldChar></w:r>
+  <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  <w:r><w:t> 免修申请</w:t></w:r>
+</w:p>
+"""
+        parsed = parse_docx(build_docx(body_xml))
+        self.assertEqual(parsed.blocks[0].text, r"综合成绩公式：$S=\frac{a+b}{2}+x^2+\sqrt{n}$")
+        self.assertEqual(parsed.blocks[1].text, "☑ 缓考申请 ☐ 免修申请")
+
+    def test_chinese_visual_heading_inference_and_table_enhancements(self):
+        doc_rels_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rCellImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/sign.png"/>
+</Relationships>
+"""
+        body_xml = """
+<w:p><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>选课管理办法</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:sz w:val="21"/></w:rPr><w:t>本办法适用于全校全日制本科生，选课分为预选、正选和补退选三个阶段。</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:b/><w:sz w:val="21"/></w:rPr><w:t>一、学分要求</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:sz w:val="21"/></w:rPr><w:t>表 1 课程考核表</w:t></w:r></w:p>
+<w:tbl>
+  <w:tr>
+    <w:tc><w:p><w:r><w:t>类别</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>课程名称</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>学分</w:t></w:r></w:p></w:tc>
+  </w:tr>
+  <w:tr>
+    <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>核心必修</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>数据结构</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>3.5</w:t></w:r></w:p></w:tc>
+  </w:tr>
+  <w:tr>
+    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+    <w:tc><w:p><w:r><w:t>计算机网络</w:t></w:r></w:p></w:tc>
+    <w:tc>
+      <w:p>
+        <w:r><w:t>3.0</w:t></w:r>
+        <w:r>
+          <w:drawing>
+            <wp:inline>
+              <wp:docPr id="5" name="盖章" descr="教务章"/>
+              <a:graphic><a:graphicData><a:blip r:embed="rCellImg"/></a:graphicData></a:graphic>
+            </wp:inline>
+          </w:drawing>
+        </w:r>
+      </w:p>
+    </w:tc>
+  </w:tr>
+</w:tbl>
+"""
+        parsed = parse_docx(
+            build_docx(body_xml, doc_rels_xml=doc_rels_xml, extra_parts={"word/media/sign.png": b"\x89PNG\r\n\x1a\n"})
+        )
+        title, intro, sec, caption, table = parsed.blocks
+        self.assertEqual((title.heading_level, title.heading_source), (1, "heuristic"))
+        self.assertEqual(intro.heading_path, ["选课管理办法"])
+        self.assertEqual((sec.heading_level, sec.heading_source, sec.heading_path), (2, "heuristic", ["选课管理办法"]))
+        self.assertIsNone(caption.heading_level)
+        self.assertEqual(table.caption, "表 1 课程考核表")
+        self.assertEqual(table.caption_block_index, caption.block_index)
+        self.assertEqual((table.header_row_count, table.header_inferred), (1, True))
+        self.assertEqual(
+            table.filled_rows,
+            [
+                ["类别", "课程名称", "学分"],
+                ["核心必修", "数据结构", "3.5"],
+                ["核心必修", "计算机网络", "3.0"],
+            ],
+        )
+        self.assertEqual(len(table.images), 1)
+        self.assertEqual((table.images[0].alt_text, table.images[0].block_index), ("教务章", table.block_index))
 
 
 if __name__ == "__main__":

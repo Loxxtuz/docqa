@@ -1,12 +1,27 @@
-"""解析 OOXML 表格、合并单元格、表头标记与单元格内嵌表格。"""
+"""解析 OOXML 表格、合并单元格传播、表头推断与单元格内嵌表格/图片。"""
 
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+import re
 import xml.etree.ElementTree as ET
 
-from docqa.documents.parsers.docx.models import DocxTableCell
+from docqa.documents.parsers.docx.models import DocxImage, DocxTableCell
 from docqa.documents.parsers.docx.package import W_NS, local_name, qn
 
 W_VAL = qn(W_NS, "val")
+PURE_DATA_CELL = re.compile(r"^[\d\s.,:%/+-]+$")
+
+
+@dataclass(frozen=True)
+class ParsedTableResult:
+    rows: list[list[str]]
+    filled_rows: list[list[str]]
+    cells: list[DocxTableCell]
+    header_row_count: int
+    header_inferred: bool
+    has_nested_tables: bool
+    table_text: str
+    images: list[DocxImage]
 
 
 def _positive_int(element: ET.Element | None, default: int = 1) -> int:
@@ -51,13 +66,60 @@ def _iter_cells(row: ET.Element) -> Iterator[ET.Element]:
                 yield from _iter_cells(content)
 
 
+def _looks_like_column_header(row: list[str]) -> bool:
+    first = [cell.strip() for cell in row]
+    non_empty = [cell for cell in first if cell]
+    if len(non_empty) < 2:
+        return False
+    if any(len(cell) > 48 or "\n" in cell for cell in non_empty):
+        return False
+    text_like = sum(1 for cell in non_empty if any(ch.isalpha() for ch in cell) and not PURE_DATA_CELL.match(cell))
+    return text_like == len(non_empty)
+
+
+def _infer_header_row_count(rows: list[list[str]], cells: list[DocxTableCell], max_cols: int) -> int:
+    """在未显式设置 w:tblHeader 时，推断单行表头或通栏表题加列名双行表头。"""
+    if len(rows) < 2:
+        return 0
+    if _looks_like_column_header(rows[0]):
+        return 1
+    if len(rows) >= 3 and max_cols >= 2:
+        row1_cells = [c for c in cells if c.row_index == 1]
+        if len(row1_cells) == 1 and row1_cells[0].col_span == max_cols and 0 < len(row1_cells[0].text.strip()) <= 64:
+            if _looks_like_column_header(rows[1]):
+                return 2
+    return 0
+
+
+def _build_filled_rows(rows: list[list[str]], cells: list[DocxTableCell], header_row_count: int, max_cols: int) -> list[list[str]]:
+    """构造逻辑填充网格：向下传播纵向合并单元格，并在分组表头内横向传播列分组名称。"""
+    filled = [list(row) for row in rows]
+    for cell in cells:
+        if not cell.text:
+            continue
+        r0 = cell.row_index - 1
+        c0 = cell.col_index - 1
+        # 纵向合并单元格向下填充，确保分片每一数据行都能保留所属类别或模块名。
+        if cell.row_span > 1:
+            for r in range(r0 + 1, min(r0 + cell.row_span, len(filled))):
+                if not filled[r][c0]:
+                    filled[r][c0] = cell.text
+        # 多级分组表头横向填充，跳过整行通栏标题，避免无意义重复。
+        if 1 < cell.col_span < max_cols and cell.row_index <= header_row_count:
+            for c in range(c0 + 1, min(c0 + cell.col_span, max_cols)):
+                if not filled[r0][c]:
+                    filled[r0][c] = cell.text
+    return filled
+
+
 def parse_table_element(
     tbl_el: ET.Element,
-    extract_cell: Callable[[ET.Element], tuple[str, bool]],
-) -> tuple[list[list[str]], list[DocxTableCell], int, bool, str]:
-    """将 <w:tbl> 展开为对齐列数的二维网格和主单元格跨度列表。"""
+    extract_cell: Callable[[ET.Element], tuple[str, bool, list[DocxImage]]],
+) -> ParsedTableResult:
+    """将 <w:tbl> 展开为原始二维网格、逻辑填充网格和主单元格跨度列表。"""
     raw_rows: list[list[str]] = []
     cells: list[DocxTableCell] = []
+    table_images: list[DocxImage] = []
     active_vmerge: dict[int, DocxTableCell] = {}
     header_row_count = 0
     in_header_prefix = True
@@ -86,9 +148,11 @@ def parse_table_element(
             tc_pr = tc_el.find(qn(W_NS, "tcPr"))
             col_span = _positive_int(tc_pr.find(qn(W_NS, "gridSpan")) if tc_pr is not None else None, default=1)
             vmerge_el = tc_pr.find(qn(W_NS, "vMerge")) if tc_pr is not None else None
-            cell_text, nested = extract_cell(tc_el)
+            cell_text, nested, cell_images = extract_cell(tc_el)
             if nested:
                 has_nested_tables = True
+            if cell_images:
+                table_images.extend(cell_images)
 
             if vmerge_el is not None:
                 vmerge_val = (vmerge_el.attrib.get(W_VAL) or "continue").lower()
@@ -125,7 +189,6 @@ def parse_table_element(
 
             col_index += col_span
 
-        # 仅保留在本行仍存在列覆盖的纵向合并状态。
         for col in [c for c in active_vmerge if c >= col_index]:
             active_vmerge.pop(col, None)
 
@@ -133,7 +196,23 @@ def parse_table_element(
         raw_rows.append(row_values)
 
     rows = [row + [""] * (max_cols - len(row)) for row in raw_rows]
-    # 与 PDF/TXT 表格文本表示保持一致：行内用制表符分隔，单元格内部换行折叠为空格。
+    header_inferred = False
+    if header_row_count == 0:
+        inferred = _infer_header_row_count(rows, cells, max_cols)
+        if inferred > 0:
+            header_row_count = inferred
+            header_inferred = True
+
+    filled_rows = _build_filled_rows(rows, cells, header_row_count, max_cols)
     text_lines = ["\t".join(cell.replace("\n", " ") for cell in row) for row in rows if any(cell.strip() for cell in row)]
     table_text = "\n".join(text_lines)
-    return rows, cells, header_row_count, has_nested_tables, table_text
+    return ParsedTableResult(
+        rows=rows,
+        filled_rows=filled_rows,
+        cells=cells,
+        header_row_count=header_row_count,
+        header_inferred=header_inferred,
+        has_nested_tables=has_nested_tables,
+        table_text=table_text,
+        images=table_images,
+    )
