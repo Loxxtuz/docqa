@@ -292,7 +292,7 @@ class DocumentAPITests(APITestCase):
             self.assertEqual((await self.client.get(path + "/download", headers=A)).content, data)
 
     async def test_unparsed_office_file_has_no_parse_job(self):
-        upload = await self.upload("说明.doc", (ROOT / "tests/fixtures/sample.doc").read_bytes())
+        upload = await self.upload("课件.ppt", (ROOT / "tests/fixtures/sample.ppt").read_bytes())
         self.assertIsNone(upload.json()["job_id"])
         path = upload.headers["location"]
         self.assertEqual((await self.client.get(path + "/chunks", headers=A)).status_code, 415)

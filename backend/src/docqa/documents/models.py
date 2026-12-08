@@ -27,16 +27,31 @@ class TextChunkSource(BaseModel):
     end_offset: int
 
 
+class DocxChunkSource(BaseModel):
+    block_index: int
+    section_index: int = 1
+    paragraph_index: int | None = None
+    table_index: int | None = None
+    row_number: int | None = None
+    char_start: int | None = None
+    char_end: int | None = None
+    source: Literal["body", "sdt", "textbox", "footnote", "endnote"] = "body"
+    note_id: str | None = None
+
+
+ChunkLocation = ChunkSource | TextChunkSource | DocxChunkSource
+
+
 class ChunkContext(BaseModel):
     kind: Literal["heading", "caption"]
     text: str
-    source: ChunkSource | TextChunkSource
+    source: ChunkLocation
 
 
 class Chunk(BaseModel):
     kind: Literal["text", "table"]
     text: str
-    sources: list[ChunkSource | TextChunkSource]
+    sources: list[ChunkLocation]
     context: list[ChunkContext] = Field(default_factory=list)
 
 

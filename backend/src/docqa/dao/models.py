@@ -71,6 +71,16 @@ class DocumentPage(Base):
     blocks: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
 
 
+class DocumentDocx(Base):
+    __tablename__ = "document_docx"
+    __table_args__ = (CheckConstraint("block_count >= 0"),)
+
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(primary_key=True, server_default="1")
+    block_count: Mapped[int] = mapped_column(server_default="0")
+    payload: Mapped[dict] = mapped_column(JSONB)
+
+
 class DocumentChunk(Base):
     __tablename__ = "document_chunks"
     __table_args__ = (

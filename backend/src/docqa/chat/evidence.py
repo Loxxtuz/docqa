@@ -27,6 +27,23 @@ class Excerpt:
                          "end_line": source["start_line"] + text.count("\n", 0, end - 1),
                          "start_offset": source["start_offset"] + self.start,
                          "end_offset": source["start_offset"] + end}]
+        if sources and all("block_index" in s for s in sources):
+            if (self.chunk["kind"] == "table"
+                    or any(s.get("char_start") is None or s.get("char_end") is None for s in sources)):
+                return sources
+            # DOCX 文本片段可合并多段，段间以单个换行符分隔，按各段记录的字符区间精确截取。
+            span_lengths = [s["char_end"] - s["char_start"] for s in sources]
+            if sum(span_lengths) + len(sources) - 1 != len(text):
+                return sources
+            locations = []
+            pos = 0
+            for span_len, source in zip(span_lengths, sources):
+                left, right = max(self.start, pos), min(end, pos + span_len)
+                if left < right:
+                    locations.append({**source, "char_start": source["char_start"] + left - pos,
+                                      "char_end": source["char_start"] + right - pos})
+                pos += span_len + 1
+            return locations or sources
         # PDF 文本片段按原行保存块内位置，表格及只有页码的旧数据使用原有定位。
         lines = text.split("\n")
         if len(lines) != len(sources) or any(s.get("char_start") is None or s.get("char_end") is None

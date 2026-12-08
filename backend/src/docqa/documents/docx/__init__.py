@@ -22,6 +22,7 @@ from docqa.documents.docx.indexing import (
     extract_keyword_terms,
     extract_numbered_refs,
 )
+from docqa.documents.docx.legacy import convert_doc_to_docx, find_soffice, parse_word
 from docqa.documents.docx.models import (
     DOCX_PARSER_VERSION,
     DocxBlock,
@@ -34,6 +35,7 @@ from docqa.documents.docx.models import (
     DocxNoteRef,
     DocxParagraphBlock,
     DocxParseError,
+    DocxPreview,
     DocxTableBlock,
     DocxTableCell,
     ParsedDocx,
@@ -64,14 +66,18 @@ __all__ = [
     "DocxNoteRef",
     "DocxParagraphBlock",
     "DocxParseError",
+    "DocxPreview",
     "DocxTableBlock",
     "DocxTableCell",
     "IndexedDocxChunk",
     "ParsedDocx",
     "TextEncoder",
     "build_docx_index",
+    "convert_doc_to_docx",
     "extract_keyword_terms",
     "extract_numbered_refs",
+    "find_soffice",
     "parse_docx",
+    "parse_word",
     "split_docx",
 ]

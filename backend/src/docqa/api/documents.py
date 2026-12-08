@@ -10,6 +10,7 @@ from pydantic import BaseModel, StringConstraints
 
 from docqa.api.auth import authenticated, bearer
 from docqa.api.dependencies import Documents, Jobs
+from docqa.documents.docx import DocxPreview
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, TEXT_MEDIA_TYPES, suffix
 from docqa.documents.models import Chunk
 from docqa.documents.pdf import PageBlock
@@ -144,7 +145,7 @@ def document(document_id: UUID, service: Documents):
     return service.get_document(document_id)
 
 
-@router.post("/documents/{document_id}/parse", name="parse_pdf", response_model=JobInfo, status_code=202, summary="解析已上传的 PDF、TXT 或 Markdown")
+@router.post("/documents/{document_id}/parse", name="parse_pdf", response_model=JobInfo, status_code=202, summary="解析已上传的 PDF、Word、TXT 或 Markdown")
 def parse_document(document_id: UUID, service: Jobs, encoding: TextEncoding = None):
     return service.submit(document_id, "parse", encoding)
 
@@ -155,6 +156,13 @@ def text_preview(document_id: UUID, service: Documents, limit: Limit = 50, offse
     return service.text_preview(document_id, limit, offset, revision)
 
 
+@router.get("/documents/{document_id}/blocks", response_model=DocxPreview,
+            response_model_exclude_none=True, summary="按块读取 Word 正文、表格和脚注")
+def docx_preview(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0,
+                 revision: Annotated[int | None, Query(ge=1)] = None):
+    return service.docx_preview(document_id, limit, offset, revision)
+
+
 @router.get("/documents/{document_id}/pages", response_model=list[DocumentPage],
             response_model_exclude_none=True, summary="按页读取 PDF 正文和来源位置")
 def list_pages(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0,
@@ -163,7 +171,7 @@ def list_pages(document_id: UUID, service: Documents, limit: Limit = 50, offset:
 
 
 @router.get("/documents/{document_id}/chunks", response_model=list[DocumentChunk],
-            response_model_exclude_none=True, summary="按原文顺序读取 PDF、TXT 或 Markdown 片段")
+            response_model_exclude_none=True, summary="按原文顺序读取 PDF、Word、TXT 或 Markdown 片段")
 def list_chunks(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
     return service.list_chunks(document_id, limit, offset)
 

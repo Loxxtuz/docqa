@@ -2,8 +2,10 @@
 
 from io import BytesIO
 from pathlib import PurePosixPath
+import posixpath
 from struct import error as StructError
 import unicodedata
+import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
 import olefile
@@ -22,6 +24,7 @@ MEDIA_TYPES = {
     ".md": "text/markdown",
 }
 TEXT_MEDIA_TYPES = {MEDIA_TYPES[".txt"], MEDIA_TYPES[".md"]}
+WORD_MEDIA_TYPES = {MEDIA_TYPES[".docx"], MEDIA_TYPES[".doc"]}
 
 
 def checked_name(name: str) -> str:
@@ -50,7 +53,11 @@ def validate_content(name: str, content: bytes, encoding: str | None = None) -> 
         part = "word/document.xml" if ext == ".docx" else "ppt/presentation.xml"
         try:
             with ZipFile(BytesIO(content)) as package:
-                valid = package.getinfo(part).file_size > 0 and package.getinfo("[Content_Types].xml").file_size > 0
+                has_ct = package.getinfo("[Content_Types].xml").file_size > 0
+                if has_ct and ext == ".docx":
+                    valid = _has_docx_main_part(package)
+                else:
+                    valid = has_ct and package.getinfo(part).file_size > 0
         except (BadZipFile, KeyError, UnicodeError, NotImplementedError):
             valid = False
     elif ext in (".doc", ".ppt"):
@@ -66,3 +73,33 @@ def validate_content(name: str, content: bytes, encoding: str | None = None) -> 
     if not valid:
         raise UnsupportedFormat("文件内容与扩展名不符或格式无法识别")
     return None
+
+
+def _has_docx_main_part(package: ZipFile) -> bool:
+    """兼容默认 word/document.xml 与通过 _rels/.rels 声明的非默认主文档路径。"""
+    names = {info.filename.lower(): info for info in package.infolist()}
+    default = names.get("word/document.xml")
+    if default is not None and default.file_size > 0:
+        return True
+    rels_info = names.get("_rels/.rels")
+    if rels_info is None or rels_info.file_size <= 0 or rels_info.file_size > 1024 * 1024:
+        return False
+    try:
+        raw = package.read(rels_info)
+        if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+            return False
+        root = ET.fromstring(raw)
+    except (ET.ParseError, BadZipFile, RuntimeError, OSError):
+        return False
+    for child in root:
+        if child.tag.rsplit("}", 1)[-1] != "Relationship":
+            continue
+        if (child.attrib.get("TargetMode") or "").lower() == "external":
+            continue
+        if (child.attrib.get("Type") or "").lower().endswith("/officedocument"):
+            raw_target = (child.attrib.get("Target") or "").replace("\\", "/").lstrip("/")
+            normalized = posixpath.normpath(raw_target).lower()
+            target_info = names.get(normalized)
+            if target_info is not None and target_info.file_size > 0:
+                return True
+    return False

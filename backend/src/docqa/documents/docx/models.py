@@ -145,3 +145,17 @@ class ParsedDocx(BaseModel):
     @property
     def has_text(self) -> bool:
         return bool(self.text.strip()) or any(note.text.strip() for note in (*self.footnotes, *self.endnotes))
+
+
+class DocxPreview(BaseModel):
+    parser_version: int
+    revision: int
+    metadata: DocxMetadata = Field(default_factory=DocxMetadata)
+    block_count: int
+    blocks: list[DocxBlock] = Field(default_factory=list)
+    headers: list[DocxHeaderFooter] = Field(default_factory=list)
+    footers: list[DocxHeaderFooter] = Field(default_factory=list)
+    footnotes: list[DocxNote] = Field(default_factory=list)
+    endnotes: list[DocxNote] = Field(default_factory=list)
+    images: list[DocxImage] = Field(default_factory=list)
+    skipped_toc_count: int = 0

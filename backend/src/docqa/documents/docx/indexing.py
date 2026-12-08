@@ -160,10 +160,12 @@ class DocxIndexBuilder:
     def _resolve_encoder(self) -> tuple[TextEncoder, str]:
         if self._encoder is not None:
             return self._encoder, self._model_key or "custom-encoder"
-        # 延迟导入本地模型模块，避免仅做关键词索引或单测时加载 ONNX 运行时。
-        from docqa.retrieval.embedding import MODEL_KEY, local_encoder
+        # 延迟导入编码模块，并遵循全局 DOCQA_EMBEDDING_PROVIDER（local / maas）配置。
+        from docqa.retrieval.embedding import MaaSEncoder, active_model_key, is_maas_model, local_encoder
 
-        return local_encoder(), self._model_key or MODEL_KEY
+        model_key = self._model_key or active_model_key()
+        encoder: TextEncoder = MaaSEncoder() if is_maas_model(model_key) else local_encoder()
+        return encoder, model_key
 
     def build_from_bytes(
         self,

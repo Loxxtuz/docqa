@@ -9,7 +9,7 @@ from docqa.api.dependencies import open_search_service
 from docqa.api.evidence import EvidenceChunk, EvidenceQuery, citation_path
 from docqa.chat.answers import answer_question
 from docqa.chat.ollama import AnswerModelUnavailable, LocalAnswerModel
-from docqa.documents.models import ChunkSource, TextChunkSource
+from docqa.documents.models import ChunkLocation
 
 router = APIRouter(route_class=AuthenticatedRoute, dependencies=[Security(bearer)], tags=["知识库问答"])
 
@@ -17,7 +17,7 @@ router = APIRouter(route_class=AuthenticatedRoute, dependencies=[Security(bearer
 class AnswerCitation(EvidenceChunk):
     number: int
     quote: str
-    quote_sources: list[ChunkSource | TextChunkSource]
+    quote_sources: list[ChunkLocation]
 
 
 class Answer(BaseModel):

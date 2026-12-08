@@ -12,6 +12,7 @@ from docqa.documents.docx.models import (
     DocxTableBlock,
     ParsedDocx,
 )
+from docqa.documents.models import DocxChunkSource
 
 DOCX_CHUNK_VERSION = 1
 DEFAULT_MAX_CHARS = 512
@@ -29,18 +30,6 @@ class DocxChunkerConfig(BaseModel):
     include_footnotes: bool = True
     include_endnotes: bool = True
     table_rows_per_chunk: int = Field(default=1, ge=1, le=50)
-
-
-class DocxChunkSource(BaseModel):
-    block_index: int
-    section_index: int = 1
-    paragraph_index: int | None = None
-    table_index: int | None = None
-    row_number: int | None = None
-    char_start: int | None = None
-    char_end: int | None = None
-    source: Literal["body", "sdt", "textbox", "footnote", "endnote"] = "body"
-    note_id: str | None = None
 
 
 class DocxChunkContext(BaseModel):

@@ -54,7 +54,7 @@ class JobService:
     def submit(self, document_id: UUID, kind: str, encoding: str | None = None, force: bool = False):
         document = self._document(document_id)
         if document.media_type not in CHUNK_VERSIONS:
-            raise UnsupportedFormat("当前支持处理 PDF、TXT 和 Markdown")
+            raise UnsupportedFormat("当前支持处理 PDF、Word、TXT 和 Markdown")
         if encoding is not None:
             if document.media_type not in TEXT_MEDIA_TYPES:
                 raise UnsupportedFormat("TXT 和 Markdown 支持指定编码")

@@ -6,13 +6,16 @@ from uuid import UUID
 from docqa.dao.documents import DocumentDAO
 from docqa.dao.jobs import JobDAO
 from docqa.dao.models import Document, DocumentChunk, DocumentPage, KnowledgeBase
+from docqa.documents.docx import DOCX_PARSER_VERSION, DocxParseError, DocxPreview, ParsedDocx, parse_word
 from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict
-from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, TEXT_MEDIA_TYPES, checked_name, suffix, validate_content
+from docqa.documents.formats import (
+    MAX_FILE_BYTES, MEDIA_TYPES, TEXT_MEDIA_TYPES, WORD_MEDIA_TYPES, checked_name, suffix, validate_content,
+)
 from docqa.documents.pdf import CHUNK_VERSION, PARSER_VERSION, PdfParseError, extract_pages, split_pdf
 from docqa.documents.text import (
     TEXT_PARSER_VERSION, ParsedText, TextPreview, canonical_encoding, parse_text, read_lines,
 )
-from docqa.services.document_chunks import CHUNK_VERSIONS, ensure_chunks, replace_text_chunks
+from docqa.services.document_chunks import CHUNK_VERSIONS, ensure_chunks, replace_docx_chunks, replace_text_chunks
 
 
 class DocumentService:
@@ -109,6 +112,42 @@ class DocumentService:
         document.parser_version = TEXT_PARSER_VERSION
         document.parse_error = None
 
+    def _parse_word(self, document: Document, content: bytes) -> None:
+        parsed = parse_word(content, is_legacy_doc=(document.media_type == MEDIA_TYPES[".doc"]))
+        if document.parse_status == "parsed" and not parsed.has_text:
+            raise DocxParseError("新版解析未提取到文字，已保留上次结果")
+        if self.on_chunking:
+            self.on_chunking()
+        self.dao.advance_revision(document)
+        self.dao.insert_docx(document, parsed)
+        replace_docx_chunks(self.dao, document, parsed)
+        document.parse_status = "parsed" if parsed.has_text else "no_text"
+        document.parser_version = DOCX_PARSER_VERSION
+        document.page_count = None
+        document.parse_error = None
+
+    def docx_preview(self, document_id: UUID, limit: int, offset: int, revision: int | None = None) -> DocxPreview:
+        document = self.get_document(document_id)
+        if document.media_type not in WORD_MEDIA_TYPES:
+            raise UnsupportedFormat("当前仅支持按块读取 Word 文档")
+        stored = self.dao.get_docx(document, revision)
+        if stored is None:
+            raise ResourceNotFound("尚无 Word 解析结果，请先调用解析接口")
+        parsed = ParsedDocx.model_validate(stored.payload)
+        return DocxPreview(
+            parser_version=parsed.parser_version,
+            revision=stored.revision,
+            metadata=parsed.metadata,
+            block_count=len(parsed.blocks),
+            blocks=parsed.blocks[offset : offset + limit],
+            headers=parsed.headers,
+            footers=parsed.footers,
+            footnotes=parsed.footnotes,
+            endnotes=parsed.endnotes,
+            images=parsed.images,
+            skipped_toc_count=parsed.skipped_toc_count,
+        )
+
     def text_preview(self, document_id: UUID, limit: int, offset: int, revision: int | None = None) -> TextPreview:
         document = self.get_document(document_id)
         if document.media_type not in TEXT_MEDIA_TYPES:
@@ -138,8 +177,15 @@ class DocumentService:
             return document
         if encoding is not None:
             raise UnsupportedFormat("TXT 和 Markdown 支持指定编码")
+        if document.media_type in WORD_MEDIA_TYPES:
+            if document.parser_version != DOCX_PARSER_VERSION or document.parse_status in ("not_parsed", "failed"):
+                original = self.get_document(document_id, download=True)
+                self._parse_word(document, original.content)
+            else:
+                ensure_chunks(self.dao, document)
+            return document
         if document.media_type != MEDIA_TYPES[".pdf"]:
-            raise UnsupportedFormat("当前支持解析 PDF、TXT 和 Markdown")
+            raise UnsupportedFormat("当前支持解析 PDF、Word、TXT 和 Markdown")
         if document.parser_version != PARSER_VERSION or document.parse_status in ("not_parsed", "failed"):
             original = self.get_document(document_id, download=True)
             self._parse_pdf(document, original.content)
@@ -150,7 +196,7 @@ class DocumentService:
     def list_chunks(self, document_id: UUID, limit: int, offset: int) -> Sequence[DocumentChunk]:
         document = self.get_document(document_id)
         if document.media_type not in CHUNK_VERSIONS:
-            raise UnsupportedFormat("当前支持查询 PDF、TXT 和 Markdown 片段")
+            raise UnsupportedFormat("当前支持查询 PDF、Word、TXT 和 Markdown 片段")
         return self.dao.list_chunks(document, limit, offset)
 
     def list_pages(self, document_id: UUID, limit: int, offset: int, revision: int | None = None) -> Sequence[DocumentPage]:

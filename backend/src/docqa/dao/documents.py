@@ -6,8 +6,9 @@ from sqlalchemy import ColumnElement, delete, literal, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, undefer
 
-from docqa.dao.models import Document, DocumentChunk, DocumentPage, DocumentText, KnowledgeBase
-from docqa.documents.formats import TEXT_MEDIA_TYPES
+from docqa.dao.models import Document, DocumentChunk, DocumentDocx, DocumentPage, DocumentText, KnowledgeBase
+from docqa.documents.docx import DocxChunk, ParsedDocx
+from docqa.documents.formats import TEXT_MEDIA_TYPES, WORD_MEDIA_TYPES
 from docqa.documents.models import Chunk
 from docqa.documents.pdf import ParsedPage
 from docqa.documents.text import ParsedText
@@ -87,7 +88,12 @@ class DocumentDAO:
         previous = document.revision
         document.revision += 1
         if copy_source:
-            model = DocumentText if document.media_type in TEXT_MEDIA_TYPES else DocumentPage
+            if document.media_type in TEXT_MEDIA_TYPES:
+                model = DocumentText
+            elif document.media_type in WORD_MEDIA_TYPES:
+                model = DocumentDocx
+            else:
+                model = DocumentPage
             columns = [col for col in model.__table__.columns if col.name != "revision"]
             source = select(*columns, literal(document.revision)).where(
                 model.document_id == document.id, model.revision == previous,
@@ -105,6 +111,17 @@ class DocumentDAO:
 
     def get_text(self, document: Document, revision: int | None = None) -> DocumentText | None:
         return self.session.get(DocumentText, (document.id, revision if revision is not None else document.revision))
+
+    def insert_docx(self, document: Document, parsed: ParsedDocx) -> None:
+        self.session.add(DocumentDocx(
+            document_id=document.id,
+            revision=document.revision,
+            block_count=len(parsed.blocks),
+            payload=parsed.model_dump(exclude_none=True),
+        ))
+
+    def get_docx(self, document: Document, revision: int | None = None) -> DocumentDocx | None:
+        return self.session.get(DocumentDocx, (document.id, revision if revision is not None else document.revision))
 
     def insert_pages(self, document: Document, pages: list[ParsedPage]) -> None:
         self.session.execute(insert(DocumentPage), [
@@ -129,7 +146,7 @@ class DocumentDAO:
         for page in self.session.scalars(query):
             yield page.page_number, ParsedPage.model_validate(page, from_attributes=True)
 
-    def insert_chunks(self, document: Document, chunks: Iterable[Chunk]) -> None:
+    def insert_chunks(self, document: Document, chunks: Iterable[Chunk | DocxChunk]) -> None:
         rows = ({"document_id": document.id, "revision": document.revision, "chunk_number": i,
                  **chunk.model_dump(exclude_none=True)}
                 for i, chunk in enumerate(chunks, 1))
