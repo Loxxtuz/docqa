@@ -22,5 +22,17 @@
     ["CS-1010 课程表", null, null, null],
     ["实验三 报告提交日期", null, null, null],
     ["海王星的卫星叫什么", null, null, null]
+  ],
+  "campus": [
+    ["实验12 热电偶 校准", "recall-handbook.txt", 1, "冰水混合物"],
+    ["第二十三条 传感器", "recall-handbook.txt", 5, "标定证书"],
+    ["实验11 课时", "recall-handbook.txt", 7, "三十六学时"],
+    ["图书借阅 办理时限", "recall-courses.txt", 1, "三个工作日"],
+    ["场地预约 授课地点", "recall-courses.txt", 2, "综合楼"],
+    ["数据安全", "recall-courses.txt", 4, "机房考核"],
+    ["奖学金申请", "recall-handbook.txt", 13, "完整成绩单"],
+    ["实验21 热电偶", null, null, null],
+    ["CS-999 课时", null, null, null],
+    ["天王星的自转轴", null, null, null]
   ]
 }

@@ -1,4 +1,4 @@
-"""在临时知识库上传三份 PDF，输出每道题的名次与分数。"""
+"""在临时知识库上传公开 PDF 或自编 TXT，按原文、页码或行号评测召回。"""
 
 import argparse
 import asyncio
@@ -20,8 +20,10 @@ async def evaluate(split, limit):
     async with app.router.lifespan_context(app), httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://eval", headers=A
     ) as client:
-        base = (await client.post("/knowledge-bases", json={"name": "PDF 检索对照"})).raise_for_status().json()["id"]
-        for name in ("pdf-layouts.pdf", "lab-manual.pdf", "image-only.pdf"):
+        base = (await client.post("/knowledge-bases", json={"name": "检索对照"})).raise_for_status().json()["id"]
+        names = ("recall-handbook.txt", "recall-courses.txt") if split == "campus" else (
+            "pdf-layouts.pdf", "lab-manual.pdf", "image-only.pdf")
+        for name in names:
             result = await client.post(f"/knowledge-bases/{base}/documents", files={
                 "file": (name, (ROOT / "tests/fixtures" / name).read_bytes())})
             job_id = result.raise_for_status().json()["job_id"]
@@ -32,11 +34,11 @@ async def evaluate(split, limit):
         print("index", built, round((perf_counter() - start) * 1000), "ms")
         for mode in ("keyword", "vector", "hybrid"):
             ranks, negatives = [], []
-            for query, filename, page, quote in cases[split]:
+            for query, filename, position, quote in cases[split]:
                 hits = (await client.post(f"/knowledge-bases/{base}/search", json={
                     "mode": mode, "query": query, "limit": limit})).raise_for_status().json()
                 rank = next((i for i, h in enumerate(hits, 1) if h["filename"] == filename and quote in h["text"]
-                             and any(s.get("page_number") == page for s in h["sources"])), 0)
+                             and any(s.get("page_number", s.get("start_line")) == position for s in h["sources"])), 0)
                 if filename:
                     ranks.append(rank)
                 else:
@@ -49,7 +51,7 @@ async def evaluate(split, limit):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
+    parser.add_argument("--split", choices=["dev", "holdout", "campus"], default="dev")
     parser.add_argument("--limit", type=int, choices=range(1, 51), default=3)
     args = parser.parse_args()
     try:

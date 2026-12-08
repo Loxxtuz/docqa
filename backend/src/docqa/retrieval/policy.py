@@ -23,10 +23,11 @@ class RecallPolicy:
 
 
 AUTO_HNSW_MIN_CHUNKS = 2048
+MAX_CANDIDATES = 100
 
 
 def candidate_limit(limit: int) -> int:
-    return min(100, max(12, 3 * limit))
+    return min(MAX_CANDIDATES, max(12, 3 * limit))
 
 
 def semantic_query(text: str) -> str:

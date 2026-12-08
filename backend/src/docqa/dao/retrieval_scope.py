@@ -4,6 +4,7 @@ from sqlalchemy import Text, func, select
 from sqlalchemy.dialects.postgresql import ARRAY
 
 from docqa.dao.models import Document, DocumentChunk, KnowledgeBase
+from docqa.retrieval.references import reference_spellings
 from docqa.retrieval.scope import DocumentScope
 
 
@@ -25,5 +26,6 @@ def scoped_chunks(scope: DocumentScope, owner: str, *columns, identifiers: tuple
     references = [value for value in identifiers if not value.isascii()]
     if references:
         refs = func.docqa_numbered_refs(chunks.text, chunks.context, type_=ARRAY(Text))
-        query = query.where(refs.contains(references))
+        for reference in references:
+            query = query.where(refs.overlap(list(reference_spellings(reference))))
     return query

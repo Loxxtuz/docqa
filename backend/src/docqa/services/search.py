@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from functools import cache, partial
 from uuid import UUID
 
 from docqa.dao.documents import DocumentDAO
@@ -8,7 +9,7 @@ from docqa.documents.errors import ResourceNotFound
 from docqa.retrieval.embeddings import MODEL_KEY, QUERY_PREFIX, local_encoder
 from docqa.retrieval.keywords import analyze_query
 from docqa.retrieval.policy import RecallPolicy, semantic_query
-from docqa.retrieval.recall import RecallMode, recall
+from docqa.retrieval.recall import RecallMode, recall, recall_keywords
 from docqa.retrieval.scope import DocumentScope
 
 
@@ -28,7 +29,7 @@ class SearchService:
                *, document_ids: tuple[UUID, ...] | None = None):
         scope = DocumentScope(base_id, document_ids)
         analyzed = analyze_query(query)
-        if not any(char.isalnum() for char in analyzed.text):
+        if not analyzed.identifiers and not any(char.isalnum() for char in analyzed.text):
             self.require_base(base_id)
             return []
         if mode == "keyword":
@@ -40,11 +41,16 @@ class SearchService:
                 return []
 
         def keyword_candidates(budget: int):
-            return self.index.keyword_candidates(scope, analyzed, budget)
+            return recall_keywords(analyzed, budget, partial(self.index.keyword_candidates, scope))
+
+        @cache
+        def query_vector():
+            vector, = local_encoder().encode([QUERY_PREFIX + semantic_query(query)])
+            return vector
 
         def vector_candidates(budget: int):
-            vector, = local_encoder().encode([QUERY_PREFIX + semantic_query(query)])
-            return self.vectors.nearest(scope, vector, MODEL_KEY, budget, analyzed.identifiers, RecallPolicy.from_env())
+            return self.vectors.nearest(scope, query_vector(), MODEL_KEY, budget, analyzed.identifiers,
+                                        RecallPolicy.from_env())
 
-        candidates = recall(mode, limit, keyword=keyword_candidates, vector=vector_candidates)
-        return self.index.hydrate(scope, candidates)
+        return recall(mode, limit, keyword=keyword_candidates, vector=vector_candidates,
+                      hydrate=partial(self.index.hydrate, scope))

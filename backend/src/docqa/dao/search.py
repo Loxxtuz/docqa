@@ -1,4 +1,4 @@
-from sqlalchemy import any_, func, literal, select
+from sqlalchemy import any_, case, func, literal, literal_column, select
 from sqlalchemy.orm import Session
 
 from docqa.dao.models import Document, DocumentChunk
@@ -20,12 +20,17 @@ class SearchDAO:
         chunks = DocumentChunk
         wanted = keywords(query.text)
         eligible = scoped_chunks(scope, self.owner, chunks.id, chunks.keyword_terms, identifiers=query.identifiers)
-        if query.question:
+        reference_only = bool(query.identifiers) and not any(c.isalnum() for c in query.text)
+        if query.question and not reference_only:
             ranked = self._rank_question(eligible, wanted)
         else:
-            score = (1.0 / func.greatest(func.cardinality(chunks.keyword_terms), 1)).label("score")
-            ranked = (eligible.where(func.cardinality(wanted) > 0, chunks.keyword_terms.contains(wanted))
-                      .with_only_columns(chunks.id, score))
+            score = 1.0 / func.greatest(func.cardinality(chunks.keyword_terms), 1)
+            if not reference_only:
+                eligible = eligible.where(func.cardinality(wanted) > 0, chunks.keyword_terms.contains(wanted))
+                if len(query.text) >= 3:
+                    body = func.lower(func.normalize(chunks.text, literal_column("NFKC")))
+                    score += case((func.strpos(body, query.text) > 0, 1), else_=0)
+            ranked = eligible.with_only_columns(chunks.id, score.label("score"))
         # 先取前几名，再读取 JSON 来源和正文。相同分数按稳定的文档和片段编号排列。
         hint = (chunks.keyword_terms.overlap(keywords(query.hints)) if query.hints else literal(False)).label("hint")
         top = (ranked.add_columns(hint, chunks.document_id, chunks.chunk_number)
