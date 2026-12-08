@@ -291,10 +291,13 @@ class DocumentAPITests(APITestCase):
             path = upload.headers["location"]
             self.assertEqual((await self.client.get(path + "/pages", headers=A)).json(), [])
             self.assertEqual((await self.client.get(path + "/download", headers=A)).content, data)
-        markdown = await self.upload("说明.md", b"notes")
-        self.assertEqual(markdown.json()["parse_status"], "not_parsed")
-        self.assertEqual((await self.client.get(markdown.headers["location"] + "/chunks", headers=A)).status_code, 415)
-        self.assertEqual((await self.client.post(markdown.headers["location"] + "/parse", headers=A)).status_code, 415)
+
+    async def test_unparsed_office_file_has_no_parse_job(self):
+        upload = await self.upload("说明.doc", (ROOT / "tests/fixtures/sample.doc").read_bytes())
+        self.assertIsNone(upload.json()["job_id"])
+        path = upload.headers["location"]
+        self.assertEqual((await self.client.get(path + "/chunks", headers=A)).status_code, 415)
+        self.assertEqual((await self.client.post(path + "/parse", headers=A)).status_code, 415)
 
     async def test_parse_existing_pdf_and_retry_after_page_failure(self):
         data = (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes()

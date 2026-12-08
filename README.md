@@ -2,7 +2,7 @@
 
 本项目面向课程资料、实验手册和校内政策文件。师生可以选择课程或项目后提问，根据答案中的引用回到原文核对。
 
-当前可以通过 FastAPI 创建私有知识库、上传和管理文档。TXT 与 PDF 上传后会自动分片，可按关键词查找。TXT 片段能定位到原文行，PDF 片段能定位到原页的文字或表格。[PDF 解析优化记录](docs/PDF解析优化记录.md) · [后端实施 TODO](docs/后端实施TODO.md)
+当前可以通过 FastAPI 创建私有知识库、上传和管理文档。TXT、Markdown 和 PDF 上传后会自动分片，可按关键词查找。TXT 和 Markdown 片段能定位到原文行，PDF 片段能定位到原页的文字或表格。[PDF 解析优化记录](docs/PDF解析优化记录.md) · [后端实施 TODO](docs/后端实施TODO.md)
 
 ## 启动本地开发环境
 
@@ -68,20 +68,20 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `GET /knowledge-bases/{id}/documents` | 分页列出文件，支持 `limit` 和 `offset` |
 | `GET /documents/{id}`、`GET /documents/{id}/download` | 查看元数据，或按当前文件名下载原始字节 |
 | `GET /documents/{id}/pages` | 按物理页码升序返回正文和带坐标的 `blocks`，支持 `limit`、`offset` |
-| `GET /documents/{id}/text` | 读取 TXT 的原件编码、总行数和指定范围内的正文，支持 `limit`、`offset` |
+| `GET /documents/{id}/text` | 读取 TXT 或 Markdown 的原件编码、总行数和指定范围内的正文，支持 `limit`、`offset` |
 | `POST /knowledge-bases/{id}/search` | 对整个库或选定文档做关键词、向量或混合检索，返回片段、排名和原文引用地址。[参数与示例](docs/向量与混合检索.md#从提问到引用) |
 | `POST /knowledge-bases/{id}/vector-index` | 提前为已有片段补建当前模型版本的向量 |
 | `GET /documents/{id}/index` | 查看单份文档的分片版本、模型版本、带关键词的片段数和已有向量的片段数 |
 | `POST /documents/{id}/reindex` | 提交后台重建任务，返回 HTTP 202 和任务编号。`?force=false` 仅补建缺失或过期的索引。[设计与调用示例](docs/文档索引设计.md) |
-| `GET /documents/{id}/chunks` | 按原文顺序返回 PDF 或 TXT 片段与来源，支持 `limit`、`offset` |
-| `POST /documents/{id}/parse` | 提交 PDF 或 TXT 补解析任务，返回 HTTP 202 和任务编号 |
+| `GET /documents/{id}/chunks` | 按原文顺序返回 PDF、TXT 或 Markdown 片段与来源，支持 `limit`、`offset` |
+| `POST /documents/{id}/parse` | 提交 PDF、TXT 或 Markdown 补解析任务，返回 HTTP 202 和任务编号 |
 | `GET /jobs/{job_id}`、`GET /documents/{id}/jobs` | 查任务进度、失败原因，或分页查看一份文档的任务记录 |
 | `POST /jobs/{job_id}/retry` | 重新排队最近的失败任务，返回 HTTP 202，保留任务编号 |
 | `GET /documents/{id}/citations/{chunk_id}` | 用检索结果中的片段编号取回当时的正文、来源位置和版本 |
 | `PATCH /documents/{id}` | 通过 `{"filename":"新名称.pdf"}` 重命名，保留扩展名 |
 | `DELETE /documents/{id}` | 删除原件与元数据，成功返回 204 |
 
-首次上传返回 201。PDF 和 TXT 的响应包含 `job_id`，前端可轮询 `GET /jobs/{job_id}`，待 `status=succeeded` 后读取正文和片段。Office、Markdown 当前仅保存原件，`job_id` 为空。前端可在一次上传尝试中生成 `Idempotency-Key`，重试时复用。在同一库内，文件名和内容一致时返回 200 和已有编号，相同键对应不同文件则返回 409。格式不符返回 415，过大返回 413，空文件返回 422。
+首次上传返回 201。PDF、TXT 和 Markdown 的响应包含 `job_id`，前端可轮询 `GET /jobs/{job_id}`，待 `status=succeeded` 后读取正文和片段。Office 当前仅保存原件，`job_id` 为空。前端可在一次上传尝试中生成 `Idempotency-Key`，重试时复用。在同一库内，文件名和内容一致时返回 200 和已有编号，相同键对应不同文件则返回 409。格式不符返回 415，过大返回 413，空文件返回 422。
 
 **导入 TXT。** 上传已有编码声明的文本时，可在 multipart 的文件部分发送 `Content-Type: text/plain; charset=big5`，或在上传地址添加 `?encoding=big5`。查询参数优先。支持 UTF-8、UTF-16/32、GB18030、GBK、GB2312、Big5 和 CP950。无 BOM 的 UTF-16/32 需要明确字节序，例如 `utf-16-le`。未声明编码时，先识别 BOM，再依次尝试 UTF-8 和 GB18030。原件下载保留上传时的字节。
 
@@ -90,6 +90,10 @@ curl -fsS http://127.0.0.1:8000/health/ready
 **读取 TXT。** 第 2 版解析器移除文件开头的 BOM，将 CRLF、CR、NEL（U+0085）、行分隔符（U+2028）和段分隔符（U+2029）统一为 LF，保留空行、缩进、换页符和行尾空格。含有正文的 TXT 状态为 `parsed`，纯空白或只有 BOM 的 TXT 为 `no_text`。历史 TXT 可用 `POST /documents/{id}/parse` 生成正文或更新行号。
 
 例如，`GET /documents/{id}/text?offset=1&limit=1` 读取第 2 行。返回的 `encoding` 是解析采用的编码，`line_count` 是总行数。每项 `lines` 包含从 1 开始的 `line_number`、原行文字 `text` 和规范化正文中的字符范围 `[start_offset, end_offset)`。偏移从 0 开始，按 Unicode 字符计数，不含行尾换行符。文件末尾的单个换行符结束当前行。
+
+**导入 Markdown。** 上传 `.md` 后，用 `job_id` 查询解析进度。支持与 TXT 相同的编码，也可通过 `?encoding=big5` 或文件部分的 `Content-Type: text/markdown; charset=big5` 指定编码。以前已上传的 Markdown 可直接调用 `POST /documents/{id}/parse` 补解析。升级本地环境时安装更新后的 `backend/requirements.txt`，再重启 API 和工作进程。
+
+Markdown 片段保留源码。顶层标题形成章节路径，代码围栏内的井号、列表或引用中的标题都保留在原位置。管道表格按原行读取，长表的后续片段保留表头上下文。检索结果的 `citation_url` 可取回原片段，使用 `GET /documents/{id}/text?revision=1&offset=2&limit=1` 可读第 1 版第 3 行。链接和图片仅保存 Markdown 源码。[实现边界与测试](docs/TXT与Markdown导入解析调研.md#markdown-基础版)
 
 **TXT 分片。** 第 2 版按行首明确标出的章节、条款、实验、步骤或成对问答划分正文。长条款和长答案的后续片段在 `context` 中保留标题或原问题及其行号，可按标题和正文中的关键词一起查找。普通文本每片最多 512 个 Unicode 字符，超长时优先在窗口后半段的段落、换行或标点处断开。片段正文无重叠。[开源做法、识别规则与样例对照](docs/TXT分片优化记录.md)
 

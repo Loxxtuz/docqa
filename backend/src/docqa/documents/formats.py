@@ -21,6 +21,7 @@ MEDIA_TYPES = {
     ".txt": "text/plain",
     ".md": "text/markdown",
 }
+TEXT_MEDIA_TYPES = {MEDIA_TYPES[".txt"], MEDIA_TYPES[".md"]}
 
 
 def checked_name(name: str) -> str:
@@ -39,7 +40,7 @@ def suffix(name: str) -> str:
 
 
 def validate_content(name: str, content: bytes, encoding: str | None = None) -> str | None:
-    """校验上传内容，TXT 返回校验通过的编码，供后台解析原件。"""
+    """校验上传内容，文本格式返回校验通过的编码，供后台解析原件。"""
     if not content:
         raise InvalidDocument("不能上传空文件")
     ext = suffix(name)
@@ -61,7 +62,7 @@ def validate_content(name: str, content: bytes, encoding: str | None = None) -> 
             valid = False
     else:
         codec, _ = decode_text(content, encoding)
-        return codec if ext == ".txt" else None
+        return codec
     if not valid:
         raise UnsupportedFormat("文件内容与扩展名不符或格式无法识别")
     return None

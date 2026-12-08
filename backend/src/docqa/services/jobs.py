@@ -8,7 +8,7 @@ from docqa.dao.documents import DocumentDAO
 from docqa.dao.jobs import ACTIVE, JobDAO
 from docqa.dao.models import ProcessingJob
 from docqa.documents.errors import IndexNotReady, ResourceNotFound, UnsupportedFormat
-from docqa.documents.formats import MEDIA_TYPES
+from docqa.documents.formats import TEXT_MEDIA_TYPES
 from docqa.documents.parsers.text import canonical_encoding
 from docqa.services.document_chunks import CHUNK_VERSIONS
 
@@ -54,10 +54,10 @@ class JobService:
     def submit(self, document_id: UUID, kind: str, encoding: str | None = None, force: bool = False):
         document = self._document(document_id)
         if document.media_type not in CHUNK_VERSIONS:
-            raise UnsupportedFormat("当前支持处理 PDF 和 TXT")
+            raise UnsupportedFormat("当前支持处理 PDF、TXT 和 Markdown")
         if encoding is not None:
-            if document.media_type != MEDIA_TYPES[".txt"]:
-                raise UnsupportedFormat("仅 TXT 支持指定编码")
+            if document.media_type not in TEXT_MEDIA_TYPES:
+                raise UnsupportedFormat("TXT 和 Markdown 支持指定编码")
             encoding = canonical_encoding(encoding)
         active = self.jobs.active(document_id)
         if active is None:

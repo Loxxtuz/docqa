@@ -1,4 +1,4 @@
-"""TXT 解码、换行规范化和原文行定位。"""
+"""文本解码、换行规范化和原文行定位。"""
 
 import codecs
 from dataclasses import dataclass
@@ -38,7 +38,7 @@ class ParsedText:
 def canonical_encoding(label: str) -> str:
     key = label.strip().lower().replace("-", "").replace("_", "")
     if key not in ENCODINGS:
-        raise UnsupportedFormat("不支持指定的 TXT 编码。可使用 UTF-8、UTF-16/32、GB18030、GBK、GB2312、Big5 或 CP950")
+        raise UnsupportedFormat("不支持指定的文本编码。可使用 UTF-8、UTF-16/32、GB18030、GBK、GB2312、Big5 或 CP950")
     return ENCODINGS[key]
 
 

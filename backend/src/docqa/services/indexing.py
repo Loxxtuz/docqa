@@ -62,7 +62,7 @@ class IndexService:
         if document is None:
             raise ResourceNotFound("文档不存在")
         if document.media_type not in CHUNK_VERSIONS:
-            raise UnsupportedFormat("当前支持为 TXT 和 PDF 建索引")
+            raise UnsupportedFormat("当前支持为 PDF、TXT 和 Markdown 建索引")
         if document.parse_status not in ("parsed", "no_text"):
             raise IndexNotReady("请先成功解析文档，再建立索引")
         # 新版本的片段只在本事务内可见。整库补建仍可能修改旧版本，

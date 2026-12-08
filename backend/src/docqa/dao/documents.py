@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, undefer
 
 from docqa.dao.models import Document, DocumentChunk, DocumentPage, DocumentText, KnowledgeBase
 from docqa.documents.chunking import Chunk
-from docqa.documents.formats import MEDIA_TYPES
+from docqa.documents.formats import TEXT_MEDIA_TYPES
 from docqa.documents.parsers.pdf import ParsedPage
 from docqa.documents.parsers.text import ParsedText
 
@@ -87,7 +87,7 @@ class DocumentDAO:
         previous = document.revision
         document.revision += 1
         if copy_source:
-            model = DocumentText if document.media_type == MEDIA_TYPES[".txt"] else DocumentPage
+            model = DocumentText if document.media_type in TEXT_MEDIA_TYPES else DocumentPage
             columns = [col for col in model.__table__.columns if col.name != "revision"]
             source = select(*columns, literal(document.revision)).where(
                 model.document_id == document.id, model.revision == previous,

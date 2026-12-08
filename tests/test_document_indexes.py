@@ -113,7 +113,7 @@ class DocumentIndexTests(APITestCase):
             result = await self.build(blank)
             status = (await self.client.get(blank + "/index", headers=A)).json()
             self.assertEqual((status["state"], result["vectors_written"]), ("empty", 0))
-        for name, data, state, status in (("提纲.md", b"# notes", "unsupported", 415),
+        for name, data, state, status in (("课件.ppt", (ROOT / "tests/fixtures/sample.ppt").read_bytes(), "unsupported", 415),
                                           ("损坏.pdf", b"%PDF-broken", "needs_parse", 409)):
             file = (await self.upload(name, data)).headers["location"]
             self.assertEqual((await self.client.get(file + "/index", headers=A)).json()["state"], state)

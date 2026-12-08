@@ -5,6 +5,7 @@ psycopg[binary]==3.3.9
 SQLAlchemy==2.0.59
 python-dotenv==1.2.4
 python-multipart==0.0.34
+markdown-it-py==4.3.0
 olefile==0.47
 PyMuPDF==1.28.2
 rapidocr-onnxruntime==1.4.4
@@ -12,6 +13,7 @@ pgvector==0.4.2
 tokenizers==0.21.4
 
 # 固定上述组件在开发环境中使用的间接依赖
+mdurl==0.1.2
 annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0

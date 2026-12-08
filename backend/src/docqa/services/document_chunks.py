@@ -4,14 +4,20 @@ from docqa.dao.documents import DocumentDAO
 from docqa.dao.models import Document
 from docqa.documents.chunking import CHUNK_VERSION, TEXT_CHUNK_VERSION, split_pdf, split_text
 from docqa.documents.errors import ResourceNotFound
-from docqa.documents.formats import MEDIA_TYPES
+from docqa.documents.formats import MEDIA_TYPES, TEXT_MEDIA_TYPES
+from docqa.documents.markdown import MARKDOWN_CHUNK_VERSION, split_markdown
 
-CHUNK_VERSIONS = {MEDIA_TYPES[".pdf"]: CHUNK_VERSION, MEDIA_TYPES[".txt"]: TEXT_CHUNK_VERSION}
+CHUNK_VERSIONS = {
+    MEDIA_TYPES[".pdf"]: CHUNK_VERSION,
+    MEDIA_TYPES[".txt"]: TEXT_CHUNK_VERSION,
+    MEDIA_TYPES[".md"]: MARKDOWN_CHUNK_VERSION,
+}
 
 
 def replace_text_chunks(dao: DocumentDAO, document: Document, text: str) -> None:
-    dao.insert_chunks(document, split_text(text))
-    document.chunk_version = TEXT_CHUNK_VERSION
+    split = split_markdown if document.media_type == MEDIA_TYPES[".md"] else split_text
+    dao.insert_chunks(document, split(text))
+    document.chunk_version = CHUNK_VERSIONS[document.media_type]
 
 
 def ensure_chunks(dao: DocumentDAO, document: Document, *, force: bool = False) -> None:
@@ -19,10 +25,10 @@ def ensure_chunks(dao: DocumentDAO, document: Document, *, force: bool = False) 
     if not force and document.chunk_version == CHUNK_VERSIONS[document.media_type]:
         return
     dao.advance_revision(document, copy_source=True)
-    if document.media_type == MEDIA_TYPES[".txt"]:
+    if document.media_type in TEXT_MEDIA_TYPES:
         stored = dao.get_text(document)
         if stored is None:
-            raise ResourceNotFound("尚无 TXT 正文可供分片")
+            raise ResourceNotFound("尚无正文可供分片")
         replace_text_chunks(dao, document, stored.text)
     else:
         dao.insert_chunks(document, split_pdf(dao.parsed_pages(document)))

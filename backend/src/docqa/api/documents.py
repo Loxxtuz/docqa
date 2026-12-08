@@ -11,7 +11,7 @@ from pydantic import BaseModel, StringConstraints
 from docqa.api.auth import authenticated, bearer
 from docqa.api.dependencies import Documents, Jobs
 from docqa.documents.chunking import Chunk
-from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, suffix
+from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, TEXT_MEDIA_TYPES, suffix
 from docqa.documents.parsers.pdf import PageBlock
 from docqa.documents.parsers.text import TextPreview
 from docqa.services.jobs import JobInfo
@@ -42,7 +42,7 @@ class DocumentRoute(APIRoute):
 router = APIRouter(route_class=DocumentRoute, dependencies=[Security(bearer)], tags=["文档管理"])
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
-TextEncoding = Annotated[str | None, Query(min_length=1, max_length=64, description="TXT 原件编码，例如 big5、gb18030、utf-16-le")]
+TextEncoding = Annotated[str | None, Query(min_length=1, max_length=64, description="文本原件编码，例如 big5、gb18030、utf-16-le")]
 
 
 class BaseName(BaseModel):
@@ -120,10 +120,10 @@ def upload(
     encoding: TextEncoding = None,
 ):
     name = file.filename or ""
-    if encoding is None and suffix(name.strip()) == ".txt" and file.content_type:
+    if encoding is None and MEDIA_TYPES.get(suffix(name.strip())) in TEXT_MEDIA_TYPES and file.content_type:
         part = Message()
         part["Content-Type"] = file.content_type
-        if part.get_content_type() == "text/plain":
+        if part.get_content_type() in TEXT_MEDIA_TYPES:
             encoding = part.get_content_charset()
     document, created, job_id = service.upload(base_id, name, file.file, file.size, idempotency_key, encoding)
     if not created:
@@ -142,12 +142,12 @@ def document(document_id: UUID, service: Documents):
     return service.get_document(document_id)
 
 
-@router.post("/documents/{document_id}/parse", name="parse_pdf", response_model=JobInfo, status_code=202, summary="解析已上传的 PDF 或 TXT")
+@router.post("/documents/{document_id}/parse", name="parse_pdf", response_model=JobInfo, status_code=202, summary="解析已上传的 PDF、TXT 或 Markdown")
 def parse_document(document_id: UUID, service: Jobs, encoding: TextEncoding = None):
     return service.submit(document_id, "parse", encoding)
 
 
-@router.get("/documents/{document_id}/text", response_model=TextPreview, summary="按行读取 TXT 正文")
+@router.get("/documents/{document_id}/text", response_model=TextPreview, summary="按行读取 TXT 或 Markdown 正文")
 def text_preview(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0,
                  revision: Annotated[int | None, Query(ge=1)] = None):
     return service.text_preview(document_id, limit, offset, revision)
@@ -161,7 +161,7 @@ def list_pages(document_id: UUID, service: Documents, limit: Limit = 50, offset:
 
 
 @router.get("/documents/{document_id}/chunks", response_model=list[DocumentChunk],
-            response_model_exclude_none=True, summary="按原文顺序读取 PDF 或 TXT 片段")
+            response_model_exclude_none=True, summary="按原文顺序读取 PDF、TXT 或 Markdown 片段")
 def list_chunks(document_id: UUID, service: Documents, limit: Limit = 50, offset: Offset = 0):
     return service.list_chunks(document_id, limit, offset)
 

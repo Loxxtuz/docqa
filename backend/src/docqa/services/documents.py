@@ -6,9 +6,9 @@ from uuid import UUID
 from docqa.dao.documents import DocumentDAO
 from docqa.dao.jobs import JobDAO
 from docqa.dao.models import Document, DocumentChunk, DocumentPage, KnowledgeBase
-from docqa.documents.chunking import CHUNK_VERSION, TEXT_CHUNK_VERSION, split_pdf
+from docqa.documents.chunking import CHUNK_VERSION, split_pdf
 from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict
-from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, checked_name, suffix, validate_content
+from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, TEXT_MEDIA_TYPES, checked_name, suffix, validate_content
 from docqa.documents.parsers.pdf import PARSER_VERSION, PdfParseError, extract_pages
 from docqa.documents.parsers.text import (
     TEXT_PARSER_VERSION, ParsedText, TextPreview, canonical_encoding, parse_text, read_lines,
@@ -38,8 +38,8 @@ class DocumentService:
         name = checked_name(filename)
         extension = suffix(name)
         if encoding is not None:
-            if extension != ".txt":
-                raise UnsupportedFormat("仅 TXT 支持指定编码")
+            if MEDIA_TYPES[extension] not in TEXT_MEDIA_TYPES:
+                raise UnsupportedFormat("TXT 和 Markdown 支持指定编码")
             encoding = canonical_encoding(encoding)
         if size is not None and size > MAX_FILE_BYTES:
             raise FileTooLarge("文件超过 20 MiB")
@@ -99,7 +99,7 @@ class DocumentService:
         document.parse_error = None
 
     def _save_text(self, document: Document, parsed: ParsedText) -> None:
-        previous = self.dao.get_text(document) if document.chunk_version == TEXT_CHUNK_VERSION else None
+        previous = self.dao.get_text(document) if document.chunk_version == CHUNK_VERSIONS[document.media_type] else None
         if previous is None or previous.text != parsed.text or previous.encoding != parsed.encoding:
             if self.on_chunking:
                 self.on_chunking()
@@ -112,11 +112,11 @@ class DocumentService:
 
     def text_preview(self, document_id: UUID, limit: int, offset: int, revision: int | None = None) -> TextPreview:
         document = self.get_document(document_id)
-        if document.media_type != MEDIA_TYPES[".txt"]:
-            raise UnsupportedFormat("当前仅支持按行读取 TXT")
+        if document.media_type not in TEXT_MEDIA_TYPES:
+            raise UnsupportedFormat("当前仅支持按行读取 TXT 或 Markdown")
         stored = self.dao.get_text(document, revision)
         if stored is None:
-            raise ResourceNotFound("尚无 TXT 解析结果，请先调用解析接口")
+            raise ResourceNotFound("尚无正文解析结果，请先调用解析接口")
         lines = read_lines(stored.text, offset, limit) if offset < stored.line_count else []
         return TextPreview(encoding=stored.encoding, line_count=stored.line_count, lines=lines)
 
@@ -124,7 +124,7 @@ class DocumentService:
         document = self.dao.get_document(document_id, for_update=True)
         if document is None:
             raise ResourceNotFound("文档不存在")
-        if document.media_type == MEDIA_TYPES[".txt"]:
+        if document.media_type in TEXT_MEDIA_TYPES:
             previous_success = document.parse_status in ("parsed", "no_text")
             requested = encoding
             if requested is None and previous_success:
@@ -138,9 +138,9 @@ class DocumentService:
             self._save_text(document, parsed)
             return document
         if encoding is not None:
-            raise UnsupportedFormat("仅 TXT 支持指定编码")
+            raise UnsupportedFormat("TXT 和 Markdown 支持指定编码")
         if document.media_type != MEDIA_TYPES[".pdf"]:
-            raise UnsupportedFormat("当前支持解析 PDF 和 TXT")
+            raise UnsupportedFormat("当前支持解析 PDF、TXT 和 Markdown")
         if document.parser_version != PARSER_VERSION or document.parse_status in ("not_parsed", "failed"):
             original = self.get_document(document_id, download=True)
             self._parse_pdf(document, original.content)
@@ -151,7 +151,7 @@ class DocumentService:
     def list_chunks(self, document_id: UUID, limit: int, offset: int) -> Sequence[DocumentChunk]:
         document = self.get_document(document_id)
         if document.media_type not in CHUNK_VERSIONS:
-            raise UnsupportedFormat("当前支持查询 PDF 和 TXT 片段")
+            raise UnsupportedFormat("当前支持查询 PDF、TXT 和 Markdown 片段")
         return self.dao.list_chunks(document, limit, offset)
 
     def list_pages(self, document_id: UUID, limit: int, offset: int, revision: int | None = None) -> Sequence[DocumentPage]:
