@@ -6,6 +6,8 @@ from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Text, Un
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from docqa.retrieval.embedding_config import MAAS_DIMENSIONS, MAAS_MODEL_KEY
+
 
 class Base(DeclarativeBase):
     pass
@@ -98,6 +100,19 @@ class ChunkEmbedding(Base):
     model_key: Mapped[str] = mapped_column(Text)
     input_digest: Mapped[bytes | None]
     embedding = mapped_column(VECTOR(512), nullable=False)
+
+
+class MaaSChunkEmbedding(Base):
+    __tablename__ = "chunk_embeddings_maas"
+
+    chunk_id: Mapped[UUID] = mapped_column(ForeignKey("document_chunks.id", ondelete="CASCADE"), primary_key=True)
+    model_key: Mapped[str] = mapped_column(Text)
+    input_digest: Mapped[bytes | None]
+    embedding = mapped_column(VECTOR(MAAS_DIMENSIONS), nullable=False)
+
+
+def embedding_table(model_key: str):
+    return MaaSChunkEmbedding if model_key == MAAS_MODEL_KEY else ChunkEmbedding
 
 
 class ProcessingJob(Base):

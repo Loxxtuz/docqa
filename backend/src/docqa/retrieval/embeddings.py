@@ -1,21 +1,31 @@
-"""本地 BGE 编码器。模型只在向量检索或预建索引时加载。"""
+"""选择向量模型并提供本地 BGE 编码。"""
 
 from functools import lru_cache
+import os
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 
 import numpy as np
 from tokenizers import Tokenizer
 
+from docqa.retrieval.embedding_config import MAAS_MODEL_KEY, MODEL_KEY
 from docqa.retrieval.model_files import FILES, matches, model_directory
 
-MODEL_KEY = "bge-small-zh-v1.5:75c43b0:int8:cls:context-windows-v2"
 QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
 BATCH_SIZE = 16
 
 
 class EmbeddingUnavailable(Exception):
     pass
+
+
+def active_model_key() -> str:
+    provider = os.getenv("DOCQA_EMBEDDING_PROVIDER", "local").strip().lower()
+    if provider == "local":
+        return MODEL_KEY
+    if provider == "maas":
+        return MAAS_MODEL_KEY
+    raise EmbeddingUnavailable("DOCQA_EMBEDDING_PROVIDER 只支持 local 或 maas")
 
 
 class LocalEncoder:

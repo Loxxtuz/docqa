@@ -9,7 +9,9 @@ from pydantic import BaseModel
 from docqa.dao.documents import DocumentDAO
 from docqa.dao.indexes import IndexDAO
 from docqa.documents.errors import IndexNotReady, ResourceNotFound, UnsupportedFormat
-from docqa.retrieval.embeddings import BATCH_SIZE, MODEL_KEY, local_encoder
+from docqa.retrieval.embedding_config import MAAS_MODEL_KEY
+from docqa.retrieval.embeddings import BATCH_SIZE, active_model_key, local_encoder
+from docqa.retrieval.maas_embeddings import MaaSEncoder
 from docqa.retrieval.index_inputs import IndexInput
 from docqa.retrieval.scope import DocumentScope
 from docqa.services.document_chunks import CHUNK_VERSIONS, ensure_chunks
@@ -37,9 +39,10 @@ class IndexService:
     def __init__(self, documents: DocumentDAO, indexes: IndexDAO):
         self.documents = documents
         self.indexes = indexes
+        self.model_key = active_model_key()
 
     def status(self, document_id: UUID) -> DocumentIndexStatus:
-        row = self.indexes.status(document_id, MODEL_KEY)
+        row = self.indexes.status(document_id, self.model_key)
         if row is None:
             raise ResourceNotFound("文档不存在")
         if row.media_type not in CHUNK_VERSIONS:
@@ -54,7 +57,7 @@ class IndexService:
             state = "needs_vectors"
         else:
             state = "ready"
-        return DocumentIndexStatus(**row, state=state, model_key=MODEL_KEY)
+        return DocumentIndexStatus(**row, state=state, model_key=self.model_key)
 
     def build_document(self, document_id: UUID, *, force: bool,
                        on_batch: Callable[[int, int], None] | None = None) -> IndexBuildResult:
@@ -78,19 +81,19 @@ class IndexService:
     def prepare(self, scope: DocumentScope) -> int:
         if self.documents.get_base(scope.base_id) is None:
             raise ResourceNotFound("知识库不存在")
-        if not self.indexes.has_pending(scope, MODEL_KEY):
+        if not self.indexes.has_pending(scope, self.model_key):
             return 0
         self.indexes.lock_base(scope.base_id)
         written = self._write_missing(scope)
         # 游标只看打开时的快照。整库构建期间新提交的片段在下一轮处理。
-        while self.indexes.has_pending(scope, MODEL_KEY):
+        while self.indexes.has_pending(scope, self.model_key):
             written += self._write_missing(scope)
         return written
 
     def _write_missing(self, scope: DocumentScope, *,
                        reuse: bool = True, on_batch: Callable[[int, int], None] | None = None, total: int = 0) -> int:
         written = 0
-        for batch in self.indexes.pending_batches(scope, MODEL_KEY, BATCH_SIZE):
+        for batch in self.indexes.pending_batches(scope, self.model_key, BATCH_SIZE):
             inputs = [IndexInput.from_chunk(row.id, row.text, row.context) for row in batch]
             self._store_batch(scope.base_id, inputs, reuse)
             written += len(batch)
@@ -100,10 +103,11 @@ class IndexService:
 
     def _store_batch(self, base_id: UUID, inputs: list[IndexInput], reuse: bool) -> None:
         unique = {item.digest: item.text for item in inputs}
-        vectors = self.indexes.reusable_vectors(base_id, MODEL_KEY, list(unique)) if reuse else {}
+        vectors = self.indexes.reusable_vectors(base_id, self.model_key, list(unique)) if reuse else {}
         missing = [digest for digest in unique if digest not in vectors]
         if missing:
-            encoded = local_encoder().encode([unique[digest] for digest in missing])
+            encoder = MaaSEncoder() if self.model_key == MAAS_MODEL_KEY else local_encoder()
+            encoded = encoder.encode([unique[digest] for digest in missing])
             vectors.update(zip(missing, encoded, strict=True))
-        self.indexes.store([{"chunk_id": item.chunk_id, "model_key": MODEL_KEY, "input_digest": item.digest,
+        self.indexes.store(self.model_key, [{"chunk_id": item.chunk_id, "model_key": self.model_key, "input_digest": item.digest,
                              "embedding": vectors[item.digest]} for item in inputs])

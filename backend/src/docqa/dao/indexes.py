@@ -6,7 +6,7 @@ from sqlalchemy import LargeBinary, and_, column, func, or_, select, true, value
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from docqa.dao.models import ChunkEmbedding, Document, DocumentChunk, KnowledgeBase
+from docqa.dao.models import Document, DocumentChunk, KnowledgeBase, embedding_table
 from docqa.dao.retrieval_scope import scoped_chunks
 from docqa.retrieval.scope import DocumentScope
 
@@ -18,9 +18,10 @@ class IndexDAO:
 
     def _pending(self, scope: DocumentScope, model_key: str, *columns):
         chunks = DocumentChunk
+        vectors = embedding_table(model_key)
         return (scoped_chunks(scope, self.owner, *columns)
-                .outerjoin(ChunkEmbedding, ChunkEmbedding.chunk_id == chunks.id)
-                .where(or_(ChunkEmbedding.chunk_id.is_(None), ChunkEmbedding.model_key != model_key)))
+                .outerjoin(vectors, vectors.chunk_id == chunks.id)
+                .where(or_(vectors.chunk_id.is_(None), vectors.model_key != model_key)))
 
     def has_pending(self, scope: DocumentScope, model_key: str) -> bool:
         return self.session.scalar(select(self._pending(scope, model_key, DocumentChunk.id).exists()))
@@ -33,7 +34,7 @@ class IndexDAO:
             yield from result.partitions(size)
 
     def reusable_vectors(self, base_id: UUID, model_key: str, digests: list[bytes]) -> dict:
-        vectors = ChunkEmbedding
+        vectors = embedding_table(model_key)
         requested = values(column("digest", LargeBinary), name="requested").data([(digest,) for digest in digests])
         # 已发布的历史片段也可复用。同库、同模型且索引输入完全一致才复用。
         match = (select(vectors.embedding).select_from(vectors)
@@ -46,10 +47,11 @@ class IndexDAO:
         query = select(requested.c.digest, match.c.embedding).select_from(requested.join(match, true()))
         return dict(self.session.execute(query).all())
 
-    def store(self, rows: list[dict]):
-        statement = insert(ChunkEmbedding).values(rows)
+    def store(self, model_key: str, rows: list[dict]):
+        vectors = embedding_table(model_key)
+        statement = insert(vectors).values(rows)
         self.session.execute(statement.on_conflict_do_update(
-            index_elements=[ChunkEmbedding.chunk_id],
+            index_elements=[vectors.chunk_id],
             set_={"embedding": statement.excluded.embedding, "model_key": statement.excluded.model_key,
                   "input_digest": statement.excluded.input_digest},
         ))
@@ -62,7 +64,7 @@ class IndexDAO:
 
     def status(self, document_id: UUID, model_key: str):
         chunks = DocumentChunk
-        vectors = ChunkEmbedding
+        vectors = embedding_table(model_key)
         # 一个查询读取同一快照，空文档与还没有向量的片段也要计入。
         statement = (select(Document.id.label("document_id"), Document.parse_status, Document.media_type,
                             Document.revision, Document.chunk_version, func.count(chunks.id).label("chunk_count"),

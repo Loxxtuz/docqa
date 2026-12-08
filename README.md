@@ -26,6 +26,7 @@ docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/010_processing_jobs.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/011_embedding_input_digest.sql
 docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/012_numbered_reference_search.sql
+docker compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backend/migrations/013_maas_embeddings.sql
 backend/.venv/bin/python -m uvicorn docqa.main:app --app-dir backend/src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
@@ -47,6 +48,12 @@ curl -fsS http://127.0.0.1:8000/health/ready
 `/health/live` 返回 `{"status":"ok"}` 表示 API 可达。`/health/ready` 检查数据库连接、pgvector 和业务表，环境就绪时返回 `{"status":"ready"}`，未就绪时返回 HTTP 503。结束开发时，在 API 终端按 Ctrl+C，再执行 `docker compose stop db`。
 
 向量与混合检索的使用方式、模型文件和评测命令见[向量与混合检索](docs/向量与混合检索.md)。同一知识库内的重复内容可以复用向量，升级步骤与实测见[索引构建优化](docs/索引构建优化调研.md#本地实现与对照)。
+
+### 选用华为云 BGE-M3
+
+本地 BGE 是默认配置。使用 MaaS 时，先在华为云开通 BGE-M3 服务，应用 `013_maas_embeddings.sql`，在本机忽略跟踪的 `.env` 中设置 `DOCQA_EMBEDDING_PROVIDER=maas` 和 `DOCQA_MAAS_API_KEY`，再重启 API 与工作进程。项目调用 MaaS 的 `POST /v1/embeddings`，使用 `bge-m3` 和 Bearer API Key。云端向量化会把文档片段、标题上下文和提问发送给华为云，只在允许外发这些内容的部署中启用。[华为云文本向量接口](https://support.huaweicloud.com/model-call-maas/model-call-027.html)
+
+已有库可调用 `POST /knowledge-bases/{id}/vector-index` 预建 MaaS 向量，也可在首次向量检索时补建。BGE-M3 的 1024 维向量与本地 512 维向量分表保存。两路各自使用对应的模型查询，切换后可从 `GET /documents/{id}/index` 查看模型和覆盖情况。MaaS 拒绝请求时，向量操作会显示服务返回的 HTTP 状态码；HTTP 403 可检查密钥所属区域、模型服务开通状态和访问权限。[BGE-M3 模型规格](https://huggingface.co/BAAI/bge-m3#specs)
 
 ## 文档上传与访问
 

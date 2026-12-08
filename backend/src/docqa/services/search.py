@@ -6,8 +6,10 @@ from docqa.dao.documents import DocumentDAO
 from docqa.dao.search import SearchDAO
 from docqa.dao.vectors import VectorDAO
 from docqa.documents.errors import ResourceNotFound
-from docqa.retrieval.embeddings import MODEL_KEY, QUERY_PREFIX, local_encoder
+from docqa.retrieval.embedding_config import MAAS_MODEL_KEY, MODEL_KEY
+from docqa.retrieval.embeddings import QUERY_PREFIX, active_model_key, local_encoder
 from docqa.retrieval.keywords import analyze_query
+from docqa.retrieval.maas_embeddings import MaaSEncoder
 from docqa.retrieval.policy import RecallPolicy, semantic_query
 from docqa.retrieval.recall import RecallMode, recall, recall_keywords
 from docqa.retrieval.scope import DocumentScope
@@ -40,16 +42,21 @@ class SearchService:
             if not self.index.has_chunks(scope, analyzed.identifiers):
                 return []
 
+        model_key = MODEL_KEY if mode == "keyword" else active_model_key()
+
         def keyword_candidates(budget: int):
             return recall_keywords(analyzed, budget, partial(self.index.keyword_candidates, scope))
 
         @cache
         def query_vector():
-            vector, = local_encoder().encode([QUERY_PREFIX + semantic_query(query)])
+            if model_key == MAAS_MODEL_KEY:
+                vector, = MaaSEncoder().encode([semantic_query(query)])
+            else:
+                vector, = local_encoder().encode([QUERY_PREFIX + semantic_query(query)])
             return vector
 
         def vector_candidates(budget: int):
-            return self.vectors.nearest(scope, query_vector(), MODEL_KEY, budget, analyzed.identifiers,
+            return self.vectors.nearest(scope, query_vector(), model_key, budget, analyzed.identifiers,
                                         RecallPolicy.from_env())
 
         hits = recall(mode, limit, keyword=keyword_candidates, vector=vector_candidates,

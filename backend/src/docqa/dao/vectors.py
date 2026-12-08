@@ -1,7 +1,7 @@
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from docqa.dao.models import ChunkEmbedding, DocumentChunk
+from docqa.dao.models import DocumentChunk, embedding_table
 from docqa.dao.retrieval_scope import article_heading_match, scoped_chunks
 from docqa.retrieval.policy import AUTO_HNSW_MIN_CHUNKS, RecallPolicy
 from docqa.retrieval.scope import DocumentScope
@@ -15,11 +15,12 @@ class VectorDAO:
     def nearest(self, scope: DocumentScope, vector, model_key: str, limit: int,
                 identifiers: tuple[str, ...], policy: RecallPolicy):
         chunks = DocumentChunk
-        distance = ChunkEmbedding.embedding.cosine_distance(vector)
+        vectors = embedding_table(model_key)
+        distance = vectors.embedding.cosine_distance(vector)
         eligible = (scoped_chunks(scope, self.owner, chunks.id.label("chunk_id"),
                                   distance.label("distance"), identifiers=identifiers)
-                    .join(ChunkEmbedding, ChunkEmbedding.chunk_id == chunks.id)
-                    .where(ChunkEmbedding.model_key == model_key))
+                    .join(vectors, vectors.chunk_id == chunks.id)
+                    .where(vectors.model_key == model_key))
         rows = []
         allow_approximate = not identifiers and scope.document_ids is None
         use_hnsw = policy.strategy == "hnsw" and allow_approximate
