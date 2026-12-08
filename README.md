@@ -51,13 +51,13 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 ### 全局配置
 
-API 和工作进程读取仓库根目录的 [config/config.yaml](config/config.yaml)。可在这里修改向量服务地址、模型、批次大小、超时及召回策略，也可配置问答模型和后台轮询间隔。修改后重启 API 与工作进程。部署需要独立配置时，用 `DOCQA_CONFIG_FILE` 指向另一份完整 YAML。相对模型目录和令牌文件路径以仓库根目录为准。
+API 和工作进程读取 [backend/config/config.yaml](backend/config/config.yaml)。可在这里修改向量服务地址、模型、批次大小、超时及召回策略，也可配置问答模型和后台轮询间隔。修改后重启 API 与工作进程。部署需要独立配置时，用 `DOCQA_CONFIG_FILE` 指向另一份完整 YAML。相对模型目录和令牌文件路径以仓库根目录为准。
 
 旧部署的 `DOCQA_EMBEDDING_PROVIDER`、`DOCQA_EMBEDDING_DIR`、`DOCQA_VECTOR_STRATEGY`、`DOCQA_VECTOR_MIN_SIMILARITY`、`DOCQA_CHAT_MODEL` 和 `DOCQA_TOKEN_FILE` 仍可覆盖对应 YAML 字段。若希望修改 YAML 后生效，检查本机 `.env` 或进程环境中是否有同名覆盖。MaaS API Key、PostgreSQL 连接凭据放在本地环境中，用户令牌保存在对应的本地令牌文件。
 
 ### 选用华为云 BGE-M3
 
-本地 BGE 是默认配置。使用 MaaS 时，先在华为云开通 BGE-M3 服务，应用 `013_maas_embeddings.sql`，在 `config/config.yaml` 中将 `embedding.provider` 设为 `maas`，并在本机 `.env` 中设置 `DOCQA_MAAS_API_KEY`，再重启 API 与工作进程。`embedding.maas.endpoint` 默认指向 MaaS 的 `POST /v1/embeddings`，模型默认是 `bge-m3`。请求使用 Bearer API Key。云端向量化会把文档片段、标题上下文和提问发送给华为云，只在允许外发这些内容的部署中启用。[华为云文本向量接口](https://support.huaweicloud.com/model-call-maas/model-call-027.html)
+本地 BGE 是默认配置。使用 MaaS 时，先在华为云开通 BGE-M3 服务，应用 `013_maas_embeddings.sql`，在 `backend/config/config.yaml` 中将 `embedding.provider` 设为 `maas`，并在本机 `.env` 中设置 `DOCQA_MAAS_API_KEY`，再重启 API 与工作进程。`embedding.maas.endpoint` 默认指向 MaaS 的 `POST /v1/embeddings`，模型默认是 `bge-m3`。请求使用 Bearer API Key。云端向量化会把文档片段、标题上下文和提问发送给华为云，只在允许外发这些内容的部署中启用。[华为云文本向量接口](https://support.huaweicloud.com/model-call-maas/model-call-027.html)
 
 已有库可调用 `POST /knowledge-bases/{id}/vector-index` 预建 MaaS 向量，也可在首次向量检索时补建。BGE-M3 的 1024 维向量与本地 512 维向量分表保存。MaaS 模型名称或地址变化时会补建向量，现有本地向量可继续使用。升级前使用旧标识的 MaaS 向量会按新标识重新生成。切换后可从 `GET /documents/{id}/index` 查看模型和覆盖情况。MaaS 拒绝请求时，向量操作会显示服务返回的 HTTP 状态码；HTTP 403 可检查密钥所属区域、模型服务开通状态和访问权限。[BGE-M3 模型规格](https://huggingface.co/BAAI/bge-m3#specs)
 
@@ -153,7 +153,7 @@ docker exec docqa-ollama ollama list
 docker exec docqa-ollama ollama pull qwen3:4b
 ```
 
-文档处理完成后，向 `POST /knowledge-bases/{id}/ask` 发送 `{"query":"缓考申请在哪里提交？"}`。与搜索接口使用相同的 Bearer 令牌，也可用 `document_ids` 限定范围。每次独立检索，选取原句，并通过本地模型第二次核对适用对象、条件和例外。答复中的 `[1]` 对应 `citations` 中的 `number=1`，可用其 `citation_url` 取回原片段、版本及来源。资料不足时返回 `insufficient_evidence`、固定答复和空引用。需要模型且服务不可用时返回 HTTP 503。问答服务地址和模型名可在 `config/config.yaml` 的 `chat` 下配置。[Ollama 结构化输出说明](https://docs.ollama.com/capabilities/structured-outputs)
+文档处理完成后，向 `POST /knowledge-bases/{id}/ask` 发送 `{"query":"缓考申请在哪里提交？"}`。与搜索接口使用相同的 Bearer 令牌，也可用 `document_ids` 限定范围。每次独立检索，选取原句，并通过本地模型第二次核对适用对象、条件和例外。答复中的 `[1]` 对应 `citations` 中的 `number=1`，可用其 `citation_url` 取回原片段、版本及来源。资料不足时返回 `insufficient_evidence`、固定答复和空引用。需要模型且服务不可用时返回 HTTP 503。问答服务地址和模型名可在 `backend/config/config.yaml` 的 `chat` 下配置。[Ollama 结构化输出说明](https://docs.ollama.com/capabilities/structured-outputs)
 
 每条引用的 `sources` 为整个片段的位置，`quote_sources` 为选中原句的位置。TXT 和 Markdown 可按行号及字符范围高亮，PDF 优先使用页码和块内字符范围，旧资料沿用已有的页或表格行定位。例如，资料只写了缓考申请在教务处提交。问提交地点时返回该原句及编号，问缓考截止日期时返回 `资料中未包含相关内容`。以下命令在临时 schema 中完成上传和实际模型验收。
 

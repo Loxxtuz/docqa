@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
-DEFAULT_CONFIG_FILE = PROJECT_ROOT / "config" / "config.yaml"
+DEFAULT_CONFIG_FILE = PROJECT_ROOT / "backend" / "config" / "config.yaml"
 ENV_OVERRIDES = {
     "DOCQA_TOKEN_FILE": ("auth", "token_file"),
     "DOCQA_EMBEDDING_PROVIDER": ("embedding", "provider"),
