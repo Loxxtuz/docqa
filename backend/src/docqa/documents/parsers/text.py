@@ -18,9 +18,9 @@ BOM_ENCODINGS = (
 INVALID_CONTROL = re.compile(r"[\x00-\x08\x0b\x0e-\x1f]")
 ENCODINGS = {name.replace("-", ""): name for name in (
     "utf-8", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be",
-    "gb18030", "gbk", "gb2312", "big5", "cp950",
+    "gb18030", "gbk", "gb2312", "big5", "cp950", "ascii", "windows-1252",
 )}
-ENCODINGS.update({"utf8sig": "utf-8", "cp936": "gbk", "windows950": "cp950"})
+ENCODINGS.update({"usascii": "ascii", "cp1252": "windows-1252", "utf8sig": "utf-8", "cp936": "gbk", "windows950": "cp950"})
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ class ParsedText:
 def canonical_encoding(label: str) -> str:
     key = label.strip().lower().replace("-", "").replace("_", "")
     if key not in ENCODINGS:
-        raise UnsupportedFormat("不支持指定的文本编码。可使用 UTF-8、UTF-16/32、GB18030、GBK、GB2312、Big5 或 CP950")
+        raise UnsupportedFormat("不支持指定的文本编码。可使用 UTF-8、UTF-16/32、GB18030、GBK、GB2312、Big5、CP950、ASCII 或 Windows-1252")
     return ENCODINGS[key]
 
 

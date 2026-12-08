@@ -34,5 +34,13 @@
     ["实验21 热电偶", null, null, null],
     ["CS-999 课时", null, null, null],
     ["天王星的自转轴", null, null, null]
+  ],
+  "markdown": [
+    ["材料实验课 提交要求 纸质报告", "materials-guide.md", 7, "周五交到明理楼"],
+    ["光学实验课 提交要求 纸质报告", "optics-guide.md", 7, "周二交到知行楼"],
+    ["MT-202 器材名称 领取地点", "materials-guide.md", 14, "南楼值班室"],
+    ["资料里的测厚仪在哪里领取", "materials-guide.md", 15, "西楼器材室"],
+    ["OP-302 领取地点", "optics-guide.md", 14, "光学准备室"],
+    ["OP-999 领取地点", null, null, null]
   ]
 }

@@ -4,12 +4,16 @@ from bisect import bisect_right
 from collections.abc import Iterator
 import re
 
+import yaml
 from markdown_it import MarkdownIt
+from yaml.nodes import MappingNode, ScalarNode
 
-from docqa.documents.chunking import MAX_TEXT_CHARS, Chunk, ChunkContext, TextChunkSource
+from docqa.documents.chunking import MAX_TEXT_CHARS, Chunk, ChunkContext
+from docqa.documents.markdown_source import MarkdownSource
 
-MARKDOWN_CHUNK_VERSION = 1
+MARKDOWN_CHUNK_VERSION = 2
 BLOCKS = MarkdownIt("commonmark").enable("table")
+MAX_FRONT_MATTER_CHARS = 16 * 1024
 FRONT_MATTER_END = re.compile(r"^(?:---|\.\.\.)[ \t]*$", re.MULTILINE)
 ATX_PREFIX = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 
@@ -25,75 +29,90 @@ def heading_bounds(text: str, left: int, right: int, last_line: int, atx: bool) 
         end = left + len(title.rstrip())
     else:
         start, end = left, last_line
-    while start < end and text[start].isspace():
-        start += 1
-    # 完整长标题保留在正文中，限制每个子片段重复保存的标题长度。
-    end = min(end, start + 128)
-    while end > start and text[end - 1].isspace():
-        end -= 1
     return start, end
+
+
+def front_matter(source: MarkdownSource) -> tuple[int, ChunkContext | None]:
+    text, lines = source.text, source.lines
+    if text[:lines[1]].rstrip(" \t\n") != "---":
+        return 0, None
+    # 只检查文件头；后面的水平分隔线或代码示例不能吞掉整份讲义。
+    closing = FRONT_MATTER_END.search(text, lines[1], min(len(text), MAX_FRONT_MATTER_CHARS))
+    if not closing or (closing.end() < len(text) and text[closing.end()] != "\n"):
+        return 0, None
+    try:
+        mapping = yaml.compose(text[lines[1]:closing.start()], Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, RecursionError):
+        return 0, None
+    if not isinstance(mapping, MappingNode):
+        return 0, None
+    first = bisect_right(lines, closing.end() - 1)
+    titles = [v for k, v in mapping.value if isinstance(k, ScalarNode) and k.value == "title"]
+    if len(titles) == 1 and isinstance(title := titles[0], ScalarNode) and title.tag == "tag:yaml.org,2002:str":
+        left = lines[1] + title.start_mark.index
+        right = lines[1] + title.end_mark.index
+        if title.style in ("'", '"'):
+            left += 1
+            right -= 1
+        if title.value == text[left:right] and "\n" not in title.value:
+            return first, source.label(left, right, "heading")
+    return first, None
+
+
+def table_chunks(source: MarkdownSource, first: int, end: int, context: list[ChunkContext]) -> Iterator[Chunk]:
+    lines, text = source.lines, source.text
+    if header := source.label(lines[first], lines[first + 1], "caption"):
+        context = [*context, header]
+    # 单独保留表头和对齐标记。每条数据的主引用只覆盖本行。
+    data = min(first + 2, end)
+    yield from source.chunks(lines[first], lines[data], context, kind="table")
+    for row in range(data, end):
+        left, right = lines[row], lines[row + 1]
+        row_context = context
+        if right - left > MAX_TEXT_CHARS:
+            # 长行跨片后仍可引用首列的课程代码；跳过单元格内转义的竖线。
+            match = re.match(r"[ \t]*\|?[ \t]*((?:\\.|[^|\\\n])+)", text[left:min(right, left + 256)])
+            if match and (key := source.label(left + match.start(1), left + match.end(1), "caption")):
+                row_context = [*context, key]
+        yield from source.chunks(left, right, row_context, kind="table")
 
 
 def split_markdown(text: str) -> Iterator[Chunk]:
     if not text.strip():
         return
-    # token.map 使用从零开始的行区间，引用使用从一开始的行号和 Unicode 字符偏移。
-    starts = [0, *(m.end() for m in re.finditer("\n", text))]
-    if starts[-1] != len(text):
-        starts.append(len(text))
-
-    def source(left: int, right: int) -> TextChunkSource:
-        return TextChunkSource(start_line=bisect_right(starts, left), end_line=bisect_right(starts, right - 1),
-                               start_offset=left, end_offset=right)
-
-    def chunks(left: int, stop: int, context: list[ChunkContext], kind="text") -> Iterator[Chunk]:
-        while left < stop:
-            if text[left] == "\n":
-                left += 1
-                continue
-            right = min(left + MAX_TEXT_CHARS, stop)
-            if right < stop and text[right] != "\n":
-                newline = text.rfind("\n", left, right)
-                if newline >= left:
-                    right = newline
-            body = text[left:right].rstrip("\n")
-            if body.strip():
-                yield Chunk(kind=kind, text=body, sources=[source(left, left + len(body))], context=context)
-            left = right
-
-    # 将文件开头成对的 YAML 分隔行及其内容保留为源码，避免元数据影响后面的标题路径。
-    first = 0
-    if text[:starts[1]].rstrip(" \t\n") == "---":
-        closing = FRONT_MATTER_END.search(text, starts[1])
-        if closing:
-            first = bisect_right(starts, closing.end() - 1)
-            yield from chunks(0, starts[first], [])
-
+    source = MarkdownSource(text)
+    lines = source.lines
+    first, title = front_matter(source)
+    cursor = lines[first]
+    yield from source.chunks(0, cursor, [])
     tokens = []
-    BLOCKS.block.parse(text[starts[first]:], BLOCKS, {}, tokens)
-    headings = {}
-    cursor = starts[first]
+    BLOCKS.block.parse(text[cursor:], BLOCKS, {}, tokens)
+    # 仅采用独立段落和外层列表项的结束行，避免在短列表项内部断开。
+    breaks = sorted({lines[first + t.map[1]] for t in tokens if t.map and
+                     ((t.type == "paragraph_open" and t.level == 0) or
+                      (t.type == "list_item_open" and t.level == 1))})
+    headings = {0: title} if title else {}
     for token in tokens:
         if token.level or token.type not in ("heading_open", "fence", "code_block", "table_open"):
             continue
-        start_line, end_line = token.map
-        left, right = starts[first + start_line], starts[first + end_line]
-        yield from chunks(cursor, left, list(headings.values()))
+        start_line, end_line = (first + index for index in token.map)
+        left, right = lines[start_line], lines[end_line]
+        yield from source.chunks(cursor, left, list(headings.values()), prose_breaks=breaks)
         cursor = left
         if token.type == "heading_open":
             level = int(token.tag[1:])
             headings = {depth: heading for depth, heading in headings.items() if depth < level}
-            start, end = heading_bounds(text, left, right, starts[first + end_line - 1],
-                                        token.markup.startswith("#"))
-            if end > start:
-                headings[level] = ChunkContext(kind="heading", text=text[start:end], source=source(start, end))
+            start, end = heading_bounds(text, left, right, lines[end_line - 1], token.markup.startswith("#"))
+            if heading := source.label(start, end, "heading"):
+                headings[level] = heading
+            continue
+        context = list(headings.values())
+        if token.type == "table_open":
+            yield from table_chunks(source, start_line, end_line, context)
         else:
-            context = list(headings.values())
-            kind = "text"
-            if token.type == "table_open":
-                kind = "table"
-                header_end = min(starts[first + start_line + 1] - 1, left + 128)
-                context.append(ChunkContext(kind="caption", text=text[left:header_end], source=source(left, header_end)))
-            yield from chunks(left, right, context, kind)
-            cursor = right
-    yield from chunks(cursor, len(text), list(headings.values()))
+            if token.type == "fence" and token.info.strip() and right - left > MAX_TEXT_CHARS:
+                if opener := source.label(left, lines[start_line + 1], "caption"):
+                    context.append(opener)
+            yield from source.chunks(left, right, context)
+        cursor = right
+    yield from source.chunks(cursor, len(text), list(headings.values()), prose_breaks=breaks)

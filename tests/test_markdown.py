@@ -1,11 +1,14 @@
 import codecs
 from hashlib import sha256
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import psycopg
 
 from api_case import A, B, APITestCase
+from docqa.documents import markdown
+from docqa.services.document_chunks import CHUNK_VERSIONS
 from docqa.documents.chunking import MAX_TEXT_CHARS
 from docqa.documents.markdown import split_markdown
 
@@ -32,9 +35,9 @@ class MarkdownChunkTests(unittest.TestCase):
                 "- [资料](https://example.org)\n## 复习\n```\n# 未闭合代码围栏\n")
         chunks = self.checked(text)
         code = next(c for c in chunks if "保留缩进" in c.text)
-        self.assertEqual([h.text for h in code.context], ["课程手册", "实验"])
+        self.assertEqual([h.text for h in code.context], ["元数据", "课程手册", "实验"])
         self.assertTrue(code.text.startswith("~~~~") and code.text.endswith("~~~~"))
-        self.assertEqual([h.text for h in chunks[-1].context], ["课程手册", "复习"])
+        self.assertEqual([h.text for h in chunks[-1].context], ["元数据", "课程手册", "复习"])
 
     def test_long_tables_lines_and_unstructured_text(self):
         text = "# 课程\n\n| 课程 | 学时 |\n| --- | --- |\n" + "| 数据结构 | 56 |\n" * 80
@@ -46,6 +49,32 @@ class MarkdownChunkTests(unittest.TestCase):
         self.checked("🧪" * 1400)
         self.checked("#\n##\n" + "a" * 1600 + "\n---")
         self.assertEqual(self.checked(" \t\n\n"), [])
+
+    def test_document_title_and_thematic_breaks(self):
+        doc = "---\ntitle: '光学实验课'  # 课程名\n---\n## 规定\n纸质报告交到知行楼。"
+        body = self.checked(doc)[-1]
+        self.assertEqual([h.text for h in body.context], ["光学实验课", "规定"])
+        for preamble in ("---\n# 实验须知\n---", "---\ntitle: [broken\n---\n# 实验须知"):
+            body = self.checked(preamble + "\n检查仪器。")[-1]
+            self.assertEqual([h.text for h in body.context], ["实验须知"])
+
+    def test_list_and_sentence_boundaries(self):
+        item = "- 申请材料：" + "核对材料。" * 50 + "\n  审核结束后领取回执。"
+        parts = self.checked(item + "\n" + item.replace("申请", "复核"))
+        self.assertEqual(len(parts), 2)
+        self.assertTrue(all(c.text.endswith("领取回执。") for c in parts))
+        parts = self.checked("提交报告前先核对课程名称。" * 72)
+        self.assertTrue(all(c.text.endswith("。") for c in parts))
+
+    def test_long_fence_and_table_rows(self):
+        text = "# 手册\n~~~~python\n" + "    check_report()\n" * 50 + "~~~~\n"
+        code = self.checked(text)[-1]
+        self.assertEqual([c.text for c in code.context], ["手册", "~~~~python"])
+        text = r"| 课程 | 说明 |" + "\n| --- | --- |\n" + r"| 光学\|进阶 | " + "领取材料。" * 140 + "|"
+        chunks = self.checked(text)
+        self.assertTrue(all(c.sources[0].start_line == 3 for c in chunks[1:]))
+        self.assertEqual(chunks[-1].context[-1].text, r"光学\|进阶")
+
 
 
 class MarkdownImportTests(APITestCase):
@@ -95,3 +124,25 @@ class MarkdownImportTests(APITestCase):
         self.assertEqual(chunks[0]["text"], raw.decode())
         self.assertEqual((await self.parse(path))["revision"], 1)
         self.assertEqual((await self.client.get(path + "/chunks", headers=A)).json(), chunks)
+
+    async def test_declared_windows_charset_and_v1_upgrade(self):
+        raw = "---\r\ntitle: Optics Lab\r\n---\r\n## Café\r\nSubmit Mon–Fri.".encode("cp1252")
+        # 在同一测试库保留第一版当时的分片规则和引用。
+        with patch.dict(CHUNK_VERSIONS, {"text/markdown": 1}), patch.object(
+            markdown, "front_matter", return_value=(3, None)
+        ):
+            response = await self.client.post(self.files, headers=A, files={
+                "file": ("lab.md", raw, "text/x-markdown; charset=windows-1252")})
+            self.assertEqual((await self.finish_upload(response))["status"], "succeeded")
+        path = response.headers["location"]
+        old = (await self.client.get(path + "/chunks", headers=A)).json()[-1]
+        self.assertEqual([c["text"] for c in old["context"]], ["Café"])
+        job = await self.parse(path)
+        self.assertEqual((job["status"], job["revision"]), ("succeeded", 2))
+        new = (await self.client.get(path + "/chunks", headers=A)).json()[-1]
+        self.assertEqual([c["text"] for c in new["context"]], ["Optics Lab", "Café"])
+        self.assertIn("Mon–Fri", new["text"])
+        self.assertEqual((await self.client.get(path + "/citations/" + old["id"], headers=A)).json(), old)
+        self.assertEqual((await self.parse(path))["revision"], 2)
+        bad = await self.upload("bad.md", raw, params={"encoding": "us-ascii"})
+        self.assertEqual(bad.status_code, 415)

@@ -94,7 +94,9 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 **导入 Markdown。** 上传 `.md` 后，用 `job_id` 查询解析进度。支持与 TXT 相同的编码，也可通过 `?encoding=big5` 或文件部分的 `Content-Type: text/markdown; charset=big5` 指定编码。以前已上传的 Markdown 可直接调用 `POST /documents/{id}/parse` 补解析。升级本地环境时安装更新后的 `backend/requirements.txt`，再重启 API 和工作进程。
 
-Markdown 片段保留源码。顶层标题形成章节路径，代码围栏内的井号、列表或引用中的标题都保留在原位置。管道表格按原行读取，长表的后续片段保留表头上下文。检索结果的 `citation_url` 可取回原片段，使用 `GET /documents/{id}/text?revision=1&offset=2&limit=1` 可读第 1 版第 3 行。链接和图片仅保存 Markdown 源码。[实现边界与测试](docs/TXT与Markdown导入解析调研.md#markdown-基础版)
+**Markdown 分片。** 第 2 版保留源码和章节路径。可定位到原文的 YAML 文档标题会随子片段参与检索，普通正文优先按段落、列表项和句末拆分。管道表格逐行引用并保留表头。围栏内的井号按代码处理，超长代码块的后续片段携带语言声明。图片和链接保留原始 Markdown 语法。[解析优化与同题对照](docs/Markdown解析优化记录.md)
+
+`text/x-markdown` 上传也支持字符集声明，Windows-1252 或 ASCII 文件可显式指定编码。已有第 1 版文档可调用 `POST /documents/{id}/parse` 升级。检索结果的 `citation_url` 可取回原片段，例如 `GET /documents/{id}/text?revision=1&offset=2&limit=1` 会读取第 1 版第 3 行。[基础版边界与测试](docs/TXT与Markdown导入解析调研.md#markdown-基础版)
 
 **TXT 分片。** 第 2 版按行首明确标出的章节、条款、实验、步骤或成对问答划分正文。长条款和长答案的后续片段在 `context` 中保留标题或原问题及其行号，可按标题和正文中的关键词一起查找。普通文本每片最多 512 个 Unicode 字符，超长时优先在窗口后半段的段落、换行或标点处断开。片段正文无重叠。[开源做法、识别规则与样例对照](docs/TXT分片优化记录.md)
 

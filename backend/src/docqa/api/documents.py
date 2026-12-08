@@ -123,7 +123,9 @@ def upload(
     if encoding is None and MEDIA_TYPES.get(suffix(name.strip())) in TEXT_MEDIA_TYPES and file.content_type:
         part = Message()
         part["Content-Type"] = file.content_type
-        if part.get_content_type() in TEXT_MEDIA_TYPES:
+        if part.get_content_type() in TEXT_MEDIA_TYPES or (
+            suffix(name.strip()) == ".md" and part.get_content_type() == "text/x-markdown"
+        ):
             encoding = part.get_content_charset()
     document, created, job_id = service.upload(base_id, name, file.file, file.size, idempotency_key, encoding)
     if not created:
