@@ -10,10 +10,10 @@ from pydantic import BaseModel, StringConstraints
 
 from docqa.api.auth import authenticated, bearer
 from docqa.api.dependencies import Documents, Jobs
-from docqa.documents.chunking import Chunk
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, TEXT_MEDIA_TYPES, suffix
-from docqa.documents.parsers.pdf import PageBlock
-from docqa.documents.parsers.text import TextPreview
+from docqa.documents.models import Chunk
+from docqa.documents.pdf import PageBlock
+from docqa.documents.text import TextPreview
 from docqa.services.jobs import JobInfo
 
 

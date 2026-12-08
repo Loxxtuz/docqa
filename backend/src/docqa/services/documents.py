@@ -6,11 +6,10 @@ from uuid import UUID
 from docqa.dao.documents import DocumentDAO
 from docqa.dao.jobs import JobDAO
 from docqa.dao.models import Document, DocumentChunk, DocumentPage, KnowledgeBase
-from docqa.documents.chunking import CHUNK_VERSION, split_pdf
 from docqa.documents.errors import FileTooLarge, InvalidDocument, ResourceNotFound, UnsupportedFormat, UploadConflict
 from docqa.documents.formats import MAX_FILE_BYTES, MEDIA_TYPES, TEXT_MEDIA_TYPES, checked_name, suffix, validate_content
-from docqa.documents.parsers.pdf import PARSER_VERSION, PdfParseError, extract_pages
-from docqa.documents.parsers.text import (
+from docqa.documents.pdf import CHUNK_VERSION, PARSER_VERSION, PdfParseError, extract_pages, split_pdf
+from docqa.documents.text import (
     TEXT_PARSER_VERSION, ParsedText, TextPreview, canonical_encoding, parse_text, read_lines,
 )
 from docqa.services.document_chunks import CHUNK_VERSIONS, ensure_chunks, replace_text_chunks

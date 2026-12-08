@@ -6,10 +6,8 @@ from docqa.dao.documents import DocumentDAO
 from docqa.dao.search import SearchDAO
 from docqa.dao.vectors import VectorDAO
 from docqa.documents.errors import ResourceNotFound
-from docqa.retrieval.embedding_config import MAAS_MODEL_KEY, MODEL_KEY
-from docqa.retrieval.embeddings import QUERY_PREFIX, active_model_key, local_encoder
+from docqa.retrieval.embedding import MAAS_MODEL_KEY, MODEL_KEY, QUERY_PREFIX, MaaSEncoder, active_model_key, local_encoder
 from docqa.retrieval.keywords import analyze_query
-from docqa.retrieval.maas_embeddings import MaaSEncoder
 from docqa.retrieval.policy import RecallPolicy, semantic_query
 from docqa.retrieval.recall import RecallMode, recall, recall_keywords
 from docqa.retrieval.scope import DocumentScope

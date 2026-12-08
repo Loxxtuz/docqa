@@ -4,7 +4,7 @@ from uuid import UUID
 from fastapi import Request
 from pydantic import BaseModel, Field, StringConstraints
 
-from docqa.documents.chunking import Chunk
+from docqa.documents.models import Chunk
 
 
 class EvidenceQuery(BaseModel):

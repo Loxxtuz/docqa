@@ -15,9 +15,9 @@ from docqa.dao.jobs import JobDAO
 from docqa.dao.models import Document, KnowledgeBase, ProcessingJob
 from docqa.documents.errors import DocumentError
 from docqa.documents.formats import MEDIA_TYPES
-from docqa.documents.parsers.pdf import PdfParseError
+from docqa.documents.pdf import PdfParseError
 from docqa.infrastructure.database import engine, sessions
-from docqa.retrieval.embeddings import EmbeddingUnavailable
+from docqa.retrieval.embedding import EmbeddingUnavailable
 from docqa.services.documents import DocumentService
 from docqa.services.indexing import IndexService
 

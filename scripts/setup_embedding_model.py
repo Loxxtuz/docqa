@@ -7,7 +7,7 @@ from shutil import copyfileobj
 from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend/src"))
-from docqa.retrieval.model_files import FILES, REVISION, matches, model_directory
+from docqa.retrieval.embedding import FILES, REVISION, matches, model_directory
 
 URL = f"https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/{REVISION}"
 

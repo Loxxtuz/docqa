@@ -9,7 +9,7 @@ from zipfile import BadZipFile, ZipFile
 import olefile
 
 from docqa.documents.errors import InvalidDocument, UnsupportedFormat
-from docqa.documents.parsers.text import decode_text
+from docqa.documents.text.parser import decode_text
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MEDIA_TYPES = {

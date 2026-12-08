@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from docqa.documents.parsers.docx.models import (
+from docqa.documents.docx.models import (
     DocxNote,
     DocxParagraphBlock,
     DocxTableBlock,

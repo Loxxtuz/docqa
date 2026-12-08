@@ -9,7 +9,7 @@ from docqa.dao.jobs import ACTIVE, JobDAO
 from docqa.dao.models import ProcessingJob
 from docqa.documents.errors import IndexNotReady, ResourceNotFound, UnsupportedFormat
 from docqa.documents.formats import TEXT_MEDIA_TYPES
-from docqa.documents.parsers.text import canonical_encoding
+from docqa.documents.text import canonical_encoding
 from docqa.services.document_chunks import CHUNK_VERSIONS
 
 

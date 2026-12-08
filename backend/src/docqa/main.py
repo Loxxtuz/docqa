@@ -13,7 +13,7 @@ from docqa.api.indexes import router as indexes_router
 from docqa.api.search import router as search_router
 from docqa.documents.errors import DocumentError
 from docqa.infrastructure.database import engine
-from docqa.retrieval.embeddings import EmbeddingUnavailable
+from docqa.retrieval.embedding import EmbeddingUnavailable
 
 
 @asynccontextmanager

@@ -9,9 +9,7 @@ from pydantic import BaseModel
 from docqa.dao.documents import DocumentDAO
 from docqa.dao.indexes import IndexDAO
 from docqa.documents.errors import IndexNotReady, ResourceNotFound, UnsupportedFormat
-from docqa.retrieval.embedding_config import MAAS_MODEL_KEY
-from docqa.retrieval.embeddings import BATCH_SIZE, active_model_key, local_encoder
-from docqa.retrieval.maas_embeddings import MaaSEncoder
+from docqa.retrieval.embedding import BATCH_SIZE, MAAS_MODEL_KEY, MaaSEncoder, active_model_key, local_encoder
 from docqa.retrieval.index_inputs import IndexInput
 from docqa.retrieval.scope import DocumentScope
 from docqa.services.document_chunks import CHUNK_VERSIONS, ensure_chunks

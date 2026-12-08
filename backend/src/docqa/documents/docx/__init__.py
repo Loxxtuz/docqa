@@ -1,4 +1,4 @@
-"""DOCX 分片与基础索引构建公开入口。"""
+"""DOCX 解析、分片与基础索引构建统一子包。"""
 
 from docqa.documents.docx.chunking import (
     DEFAULT_MAX_CHARS,
@@ -22,24 +22,56 @@ from docqa.documents.docx.indexing import (
     extract_keyword_terms,
     extract_numbered_refs,
 )
+from docqa.documents.docx.models import (
+    DOCX_PARSER_VERSION,
+    DocxBlock,
+    DocxHeaderFooter,
+    DocxHyperlink,
+    DocxImage,
+    DocxListInfo,
+    DocxMetadata,
+    DocxNote,
+    DocxNoteRef,
+    DocxParagraphBlock,
+    DocxParseError,
+    DocxTableBlock,
+    DocxTableCell,
+    ParsedDocx,
+)
+from docqa.documents.docx.parser import parse_docx
 
 __all__ = [
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_MAX_CHARS",
     "DEFAULT_MAX_CONTEXT_CHARS",
     "DOCX_CHUNK_VERSION",
+    "DOCX_PARSER_VERSION",
+    "DocxBlock",
     "DocxChunk",
     "DocxChunkContext",
     "DocxChunkSource",
     "DocxChunker",
     "DocxChunkerConfig",
+    "DocxHeaderFooter",
+    "DocxHyperlink",
+    "DocxImage",
     "DocxIndexArtifact",
     "DocxIndexBuilder",
     "DocxIndexStats",
+    "DocxListInfo",
+    "DocxMetadata",
+    "DocxNote",
+    "DocxNoteRef",
+    "DocxParagraphBlock",
+    "DocxParseError",
+    "DocxTableBlock",
+    "DocxTableCell",
     "IndexedDocxChunk",
+    "ParsedDocx",
     "TextEncoder",
     "build_docx_index",
     "extract_keyword_terms",
     "extract_numbered_refs",
+    "parse_docx",
     "split_docx",
 ]

@@ -16,7 +16,8 @@ from docqa.documents.docx.chunking import (
     DocxChunkerConfig,
     split_docx,
 )
-from docqa.documents.parsers.docx import ParsedDocx, parse_docx
+from docqa.documents.docx.models import ParsedDocx
+from docqa.documents.docx.parser import parse_docx
 from docqa.retrieval.index_inputs import IndexInput
 from docqa.retrieval.references import REFERENCE, normalized_reference
 
@@ -160,7 +161,7 @@ class DocxIndexBuilder:
         if self._encoder is not None:
             return self._encoder, self._model_key or "custom-encoder"
         # 延迟导入本地模型模块，避免仅做关键词索引或单测时加载 ONNX 运行时。
-        from docqa.retrieval.embeddings import MODEL_KEY, local_encoder
+        from docqa.retrieval.embedding import MODEL_KEY, local_encoder
 
         return local_encoder(), self._model_key or MODEL_KEY
 

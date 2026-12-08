@@ -6,7 +6,7 @@ from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Text, Un
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from docqa.retrieval.embedding_config import MAAS_DIMENSIONS, MAAS_MODEL_KEY
+from docqa.retrieval.embedding import MAAS_DIMENSIONS, MAAS_MODEL_KEY
 
 
 class Base(DeclarativeBase):

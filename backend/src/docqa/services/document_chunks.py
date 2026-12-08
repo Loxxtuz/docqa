@@ -2,10 +2,11 @@
 
 from docqa.dao.documents import DocumentDAO
 from docqa.dao.models import Document
-from docqa.documents.chunking import CHUNK_VERSION, TEXT_CHUNK_VERSION, split_pdf, split_text
 from docqa.documents.errors import ResourceNotFound
 from docqa.documents.formats import MEDIA_TYPES, TEXT_MEDIA_TYPES
 from docqa.documents.markdown import MARKDOWN_CHUNK_VERSION, split_markdown
+from docqa.documents.pdf import CHUNK_VERSION, split_pdf
+from docqa.documents.text import TEXT_CHUNK_VERSION, split_text
 
 CHUNK_VERSIONS = {
     MEDIA_TYPES[".pdf"]: CHUNK_VERSION,

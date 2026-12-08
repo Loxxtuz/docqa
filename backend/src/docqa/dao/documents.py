@@ -7,10 +7,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, undefer
 
 from docqa.dao.models import Document, DocumentChunk, DocumentPage, DocumentText, KnowledgeBase
-from docqa.documents.chunking import Chunk
 from docqa.documents.formats import TEXT_MEDIA_TYPES
-from docqa.documents.parsers.pdf import ParsedPage
-from docqa.documents.parsers.text import ParsedText
+from docqa.documents.models import Chunk
+from docqa.documents.pdf import ParsedPage
+from docqa.documents.text import ParsedText
 
 
 class DocumentDAO:
