@@ -11,6 +11,17 @@ from docqa.documents.chunking import MAX_TEXT_CHARS, TEXT_CHUNK_VERSION, split_t
 
 
 class TextChunkTests(unittest.TestCase):
+    def test_compact_rules_and_nested_chinese_outline(self):
+        text = ("第一条学生须按时报到。\n第二条申请延期须提交证明。\n"
+                "一、申请条件\n（一）在校生\n凭学生证办理。\n按第一条办理。\n第一条规定的材料须备齐。\n"
+                "二、办理时限\n五日。")
+        chunks = list(split_text(text))
+        self.assertEqual([[h.text for h in c.context] for c in chunks], [
+            ["第一条"], ["第二条"], ["第二条", "一、申请条件", "（一）在校生"], ["第二条", "二、办理时限"],
+        ])
+        self.assertEqual(chunks[-2].sources[0].end_line, 7)
+        self.assert_sources(text, chunks)
+
     def assert_sources(self, text, chunks):
         previous = 0
         for chunk in chunks:

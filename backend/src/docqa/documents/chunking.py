@@ -12,7 +12,7 @@ from docqa.documents.parsers.pdf import ParsedPage
 from docqa.documents.text_sections import text_sections
 
 CHUNK_VERSION = 2
-TEXT_CHUNK_VERSION = 2
+TEXT_CHUNK_VERSION = 3
 MAX_TEXT_CHARS = 512
 NUMBER = r"[〇零一二三四五六七八九十百千万两0-9]+"
 SECTION = re.compile(rf"^(?:第\s*{NUMBER}\s*(?P<unit>[章条节步])|(?P<label>实验|步骤)\s*{NUMBER})")

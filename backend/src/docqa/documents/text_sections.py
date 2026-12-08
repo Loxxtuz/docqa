@@ -8,11 +8,14 @@ import re
 NUMBER = r"[〇零一二三四五六七八九十百千万两兩0-9]{1,12}"
 SPACE = r"[ \t　]"
 GAP = rf"{SPACE}{{0,8}}"
-# 编号后须有分隔符。正文中的实验结果、第一条记录和步骤1.5均按普通行处理。
+# 条号后可直接跟规范性正文。实验、步骤仍须有分隔符，以免把小数当编号。
 MARKER = re.compile(
     rf"^{SPACE}*(?:"
     rf"(?P<numbered>第{GAP}{NUMBER}{GAP}(?P<unit>[章节節条條步])|"
     rf"(?P<label>实验|實驗|步骤|步驟){GAP}{NUMBER})(?={SPACE}|[：:、]|[.．](?!\d)|$)|"
+    rf"(?P<compact>第{GAP}{NUMBER}{GAP}[条條])(?=[㐀-鿿])|"
+    rf"(?P<outline>(?P<top>[零〇一二三四五六七八九十百]+、)|"
+    rf"[（(][零〇一二三四五六七八九十百]+[）)])(?=[^\n])|"
     rf"(?P<question>(?:问|問|[Qq]){GAP}[:：]{GAP}(?=\S)[^\n]{{1,128}})"
     rf"(?=\n(?:{SPACE}*\n)*{SPACE}*(?:答|[Aa]){GAP}[:：]{SPACE}*\S))",
     re.MULTILINE,
@@ -21,6 +24,8 @@ LEVEL = {"章": 1, "节": 2, "節": 2, "条": 3, "條": 3, "实验": 3, "實驗"
          "步骤": 4, "步驟": 4, "步": 4}
 TITLE_LIMIT = 96
 PROSE_PUNCTUATION = re.compile(r"[。！？；，,;!?]")
+RULE_WORDS = re.compile(r"应当|應當|应|應|须|須|需|不得|可以|禁止|适用|適用|负责|負責|本办法|本辦法|本规定|本規定")
+CROSS_REFERENCE = re.compile(r"(?:所[称稱指列述]|[规規]定的|[记記][录錄]|[数數][据據])")
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,18 @@ def headings(text: str) -> Iterator[Heading]:
     for match in MARKER.finditer(text):
         line += text.count("\n", previous, match.start())
         previous = match.start()
+        if match["compact"]:
+            start, end = match.span("compact")
+            opening = text[end:end + TITLE_LIMIT].partition("\n")[0]
+            if not CROSS_REFERENCE.match(opening) and RULE_WORDS.search(opening):
+                yield Heading(3, line, start, end)
+            continue
+        if match["outline"]:
+            start, end = match.span("outline")
+            title = text[end:end + TITLE_LIMIT + 1].partition("\n")[0].rstrip()
+            if title.strip() and len(title) <= TITLE_LIMIT and not PROSE_PUNCTUATION.search(title) and "、" not in title:
+                yield Heading(4 if match["top"] else 5, line, start, end + len(title))
+            continue
         if match["question"]:
             start, end = match.span("question")
             yield Heading(3, line, start, start + len(text[start:end].rstrip()))
