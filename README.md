@@ -71,6 +71,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `GET /documents/{id}/pages` | 按物理页码升序返回正文和带坐标的 `blocks`，支持 `limit`、`offset` |
 | `GET /documents/{id}/text` | 读取 TXT 或 Markdown 的原件编码、总行数和指定范围内的正文，支持 `limit`、`offset` |
 | `POST /knowledge-bases/{id}/search` | 对整个库或选定文档做关键词、向量或混合检索，返回片段、排名和原文引用地址。[参数与示例](docs/向量与混合检索.md#从提问到引用) |
+| `POST /knowledge-bases/{id}/ask` | 在当前库或指定文档中回答一次提问，返回原文答复、编号和可回查版本的引用。[本地启动与验证](#单轮问答与原文引用) |
 | `POST /knowledge-bases/{id}/vector-index` | 提前为已有片段补建当前模型版本的向量 |
 | `GET /documents/{id}/index` | 查看单份文档的分片版本、模型版本、带关键词的片段数和已有向量的片段数 |
 | `POST /documents/{id}/reindex` | 提交后台重建任务，返回 HTTP 202 和任务编号。`?force=false` 仅补建缺失或过期的索引。[设计与调用示例](docs/文档索引设计.md) |
@@ -98,7 +99,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 `text/x-markdown` 上传也支持字符集声明，Windows-1252 或 ASCII 文件可显式指定编码。已有第 1 版文档可调用 `POST /documents/{id}/parse` 升级。检索结果的 `citation_url` 可取回原片段，例如 `GET /documents/{id}/text?revision=1&offset=2&limit=1` 会读取第 1 版第 3 行。[基础版边界与测试](docs/TXT与Markdown导入解析调研.md#markdown-基础版)
 
-**TXT 分片。** 第 2 版按行首明确标出的章节、条款、实验、步骤或成对问答划分正文。长条款和长答案的后续片段在 `context` 中保留标题或原问题及其行号，可按标题和正文中的关键词一起查找。普通文本每片最多 512 个 Unicode 字符，超长时优先在窗口后半段的段落、换行或标点处断开。片段正文无重叠。[开源做法、识别规则与样例对照](docs/TXT分片优化记录.md)
+**TXT 分片。** 第 4 版保留章节、条款、实验、步骤和成对问答，并识别行首的紧排规范条文（如 `第一条学生须按时报到。`）及简短分级标题（如 `一、申请条件`、`（一）在校生`）。普通段落最多 512 个 Unicode 字符，长段优先按段落、换行和标点切分。连续制表符表格按行处理，后续行继承列名及表头的原文位置。表头需有 2 至 32 个含文字的列名，随后至少一行列数相同。历史 TXT 可调用 `POST /documents/{id}/parse` 后等待任务完成，已有引用仍可回查原版本。[分片基础与样例对照](docs/TXT分片优化记录.md)
 
 每个 TXT 片段的 `sources[0]` 保存起止行号 `start_line`、`end_line`，以及规范化正文中的字符范围 `[start_offset, end_offset)`。例如，来源为第 3 至 4 行时，用 `GET /documents/{id}/text?offset=2&limit=2` 即可查看对应两行。历史 TXT 可通过补解析任务升级分片规则，按已保存的正文生成新版片段。查阅旧引用时，在正文接口带上片段的 `revision` 参数。重新指定编码使正文变化后，片段和索引随正文一起更新。
 
@@ -127,6 +128,29 @@ curl -fsS http://127.0.0.1:8000/health/ready
 backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
 PYTHONPATH=backend/src backend/.venv/bin/python -m unittest discover -s tests -v
 ```
+
+## 单轮问答与原文引用
+
+先按上文启动数据库、API 和文档工作进程，并准备本地 BGE 向量模型。问答另外使用本机的 Ollama。可复用已有的 Ollama，或从仓库根目录使用 Docker 启动一个仅监听回环地址的实例。模型卷保存在本机。
+
+```sh
+docker run -d --name docqa-ollama -p 127.0.0.1:11434:11434 -v docqa-ollama-models:/root/.ollama ollama/ollama
+docker exec docqa-ollama ollama list
+# 首次使用且列表中尚无该模型时执行
+docker exec docqa-ollama ollama pull qwen3:4b
+```
+
+文档处理完成后，向 `POST /knowledge-bases/{id}/ask` 发送 `{"query":"缓考申请在哪里提交？"}`。与搜索接口使用相同的 Bearer 令牌，也可用 `document_ids` 限定范围。每次独立检索，选取原句，并通过本地模型第二次核对适用对象、条件和例外。答复中的 `[1]` 对应 `citations` 中的 `number=1`，可用其 `citation_url` 取回原片段、版本及来源。资料不足时返回 `insufficient_evidence`、固定答复和空引用。需要模型且服务不可用时返回 HTTP 503。模型名称可通过 API 进程的 `DOCQA_CHAT_MODEL` 配置。[Ollama 结构化输出说明](https://docs.ollama.com/capabilities/structured-outputs)
+
+每条引用的 `sources` 为整个片段的位置，`quote_sources` 为选中原句的位置。TXT 和 Markdown 可按行号及字符范围高亮，PDF 优先使用页码和块内字符范围，旧资料沿用已有的页或表格行定位。例如，资料只写了缓考申请在教务处提交。问提交地点时返回该原句及编号，问缓考截止日期时返回 `资料中未包含相关内容`。以下命令在临时 schema 中完成上传和实际模型验收。
+
+```sh
+DOCQA_TEST_OLLAMA=1 PYTHONPATH=backend/src:tests backend/.venv/bin/python -m unittest -v test_single_turn_answers
+```
+
+本机验收使用 Qwen3-4B 的 Q4_K_M 权重和 4096 token 上下文。约 4 GiB 内存的 CPU 容器中，Ollama 一次冷启动报告的模型加载时间为 14.8 秒。该值只计模型加载。[本次验证的官方权重](https://huggingface.co/Qwen/Qwen3-4B-GGUF/tree/bc640142c66e1fdd12af0bd68f40445458f3869b)
+
+单独调用 `/search` 时，可传 `include_neighbors: true` 读取同一 TXT 标题或条款中紧邻的前后片段，各有独立的原文位置和引用地址。默认返回原有的排名结果。按条号查询时，标题中定义该条的原文优先于正文中提及该条的片段。
 
 ## 目录
 

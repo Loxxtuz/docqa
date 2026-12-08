@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import Depends
@@ -41,7 +42,8 @@ def index_service(session: Database) -> IndexService:
 Indexes = Annotated[IndexService, Depends(index_service)]
 
 
-def search_service() -> Iterator[SearchService]:
+@contextmanager
+def open_search_service() -> Iterator[SearchService]:
     owner = current_user()
 
     def prepare_vectors(scope: DocumentScope) -> int:
@@ -52,6 +54,11 @@ def search_service() -> Iterator[SearchService]:
     with sessions(bind=search_engine) as reader:
         yield SearchService(DocumentDAO(reader, owner), SearchDAO(reader, owner), VectorDAO(reader, owner),
                             prepare_vectors)
+
+
+def search_service() -> Iterator[SearchService]:
+    with open_search_service() as service:
+        yield service
 
 
 Search = Annotated[SearchService, Depends(search_service)]

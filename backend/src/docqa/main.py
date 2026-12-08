@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 
+from docqa.api.answers import router as answers_router
 from docqa.api.auth import load_users
 from docqa.api.documents import router as documents_router
 from docqa.api.errors import document_error
@@ -29,6 +30,7 @@ app.include_router(health_router)
 app.include_router(documents_router)
 app.include_router(indexes_router)
 app.include_router(search_router)
+app.include_router(answers_router)
 app.add_exception_handler(DocumentError, document_error)
 
 
