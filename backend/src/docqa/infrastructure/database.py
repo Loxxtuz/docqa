@@ -4,7 +4,9 @@ from sqlalchemy import column, create_engine, exists, func, inspect, select, tab
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
-from docqa.dao.models import Base, ChunkEmbedding, Document, DocumentChunk, DocumentDocx, DocumentPage
+from docqa.dao.models import (
+    Base, ChatMessage, ChatSession, ChunkEmbedding, Document, DocumentChunk, DocumentDocx, DocumentPage, MessageCitation,
+)
 
 # psycopg 从 PG* 环境变量读取连接信息。引擎按需建立连接并复用连接池。
 engine = create_engine(
@@ -31,6 +33,9 @@ def database_ready() -> bool:
             connection.execute(select(Document.parser_version, Document.chunk_version).limit(0))
             connection.execute(select(DocumentPage.blocks).limit(0))
             connection.execute(select(DocumentDocx.payload).limit(0))
+            connection.execute(select(ChatSession.title).limit(0))
+            connection.execute(select(ChatMessage.request_id, ChatMessage.latency_ms).limit(0))
+            connection.execute(select(MessageCitation.quote_sources).limit(0))
             connection.execute(select(DocumentChunk.context, DocumentChunk.keyword_terms).limit(0))
             connection.execute(select(ChunkEmbedding.input_digest).limit(0))
             return True

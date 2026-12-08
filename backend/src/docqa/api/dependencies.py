@@ -9,6 +9,7 @@ from docqa.api.auth import current_user
 from docqa.dao.documents import DocumentDAO
 from docqa.dao.indexes import IndexDAO
 from docqa.dao.search import SearchDAO
+from docqa.dao.sessions import SessionDAO
 from docqa.dao.vectors import VectorDAO
 from docqa.infrastructure.database import search_engine, sessions
 from docqa.retrieval.scope import DocumentScope
@@ -16,6 +17,7 @@ from docqa.services.documents import DocumentService
 from docqa.services.indexing import IndexService
 from docqa.services.jobs import JobService
 from docqa.services.search import SearchService
+from docqa.services.sessions import SessionService
 
 
 def database_session() -> Iterator[Session]:
@@ -69,3 +71,18 @@ def job_service(session: Database) -> JobService:
 
 
 Jobs = Annotated[JobService, Depends(job_service)]
+
+
+def session_service(session: Database) -> SessionService:
+    owner = current_user()
+    return SessionService(SessionDAO(session, owner), DocumentDAO(session, owner))
+
+
+Sessions = Annotated[SessionService, Depends(session_service)]
+
+
+@contextmanager
+def open_session_service() -> Iterator[SessionService]:
+    owner = current_user()
+    with sessions.begin() as db:
+        yield SessionService(SessionDAO(db, owner), DocumentDAO(db, owner))

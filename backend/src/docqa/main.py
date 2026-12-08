@@ -11,6 +11,7 @@ from docqa.api.errors import document_error
 from docqa.api.health import router as health_router
 from docqa.api.indexes import router as indexes_router
 from docqa.api.search import router as search_router
+from docqa.api.sessions import router as sessions_router
 from docqa.documents.errors import DocumentError
 from docqa.infrastructure.database import engine
 from docqa.retrieval.embedding import EmbeddingUnavailable
@@ -31,6 +32,7 @@ app.include_router(documents_router)
 app.include_router(indexes_router)
 app.include_router(search_router)
 app.include_router(answers_router)
+app.include_router(sessions_router)
 app.add_exception_handler(DocumentError, document_error)
 
 

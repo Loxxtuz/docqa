@@ -142,3 +142,68 @@ class ProcessingJob(Base):
     revision: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.clock_timestamp())
+
+
+class ChatSession(Base):
+    __tablename__ = "chat_sessions"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    owner_id: Mapped[str] = mapped_column(Text)
+    knowledge_base_id: Mapped[UUID] = mapped_column(ForeignKey("knowledge_bases.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(Text, server_default="")
+    description: Mapped[str] = mapped_column(Text, server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.clock_timestamp())
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        UniqueConstraint("session_id", "sequence"),
+        UniqueConstraint("session_id", "request_id", "role"),
+        CheckConstraint("sequence > 0"),
+        CheckConstraint("role IN ('user', 'assistant')"),
+        CheckConstraint("status IN ('completed', 'answered', 'insufficient_evidence', 'failed')"),
+        CheckConstraint("retrieval_status IN ('hit', 'empty', 'failed')"),
+        CheckConstraint("evidence_count >= 0"),
+        CheckConstraint("latency_ms >= 0"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    session_id: Mapped[UUID] = mapped_column(ForeignKey("chat_sessions.id", ondelete="CASCADE"))
+    request_id: Mapped[str | None] = mapped_column(Text)
+    sequence: Mapped[int]
+    role: Mapped[str] = mapped_column(Text)
+    content: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default="completed")
+    retrieval_status: Mapped[str | None] = mapped_column(Text)
+    evidence_count: Mapped[int] = mapped_column(server_default="0")
+    latency_ms: Mapped[int | None]
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MessageCitation(Base):
+    __tablename__ = "message_citations"
+    __table_args__ = (
+        UniqueConstraint("message_id", "citation_number"),
+        CheckConstraint("citation_number > 0"),
+        CheckConstraint("revision > 0"),
+        CheckConstraint("chunk_number > 0"),
+        CheckConstraint("kind IN ('text', 'table')"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    message_id: Mapped[UUID] = mapped_column(ForeignKey("chat_messages.id", ondelete="CASCADE"))
+    citation_number: Mapped[int]
+    document_id: Mapped[UUID | None] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"))
+    chunk_id: Mapped[UUID | None] = mapped_column(ForeignKey("document_chunks.id", ondelete="SET NULL"))
+    revision: Mapped[int]
+    filename: Mapped[str] = mapped_column(Text)
+    chunk_number: Mapped[int]
+    kind: Mapped[str] = mapped_column(Text)
+    quote: Mapped[str] = mapped_column(Text)
+    quote_sources: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
+    chunk_sources: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
+    context: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
