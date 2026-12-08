@@ -16,7 +16,7 @@ from docqa.main import app
 
 
 def matches_position(source, position, split):
-    if split == "markdown":
+    if split.startswith("markdown"):
         return source["start_line"] <= position <= source["end_line"]
     return source.get("page_number", source.get("start_line")) == position
 
@@ -30,6 +30,7 @@ async def evaluate(split, limit):
         names = {
             "campus": ("recall-handbook.txt", "recall-courses.txt"),
             "markdown": ("materials-guide.md", "optics-guide.md"),
+            "markdown-nested": ("markdown-lab-notes.md",),
         }.get(split, ("pdf-layouts.pdf", "lab-manual.pdf", "image-only.pdf"))
         for name in names:
             result = await client.post(f"/knowledge-bases/{base}/documents", files={
@@ -59,7 +60,7 @@ async def evaluate(split, limit):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--split", choices=["dev", "holdout", "campus", "markdown"], default="dev")
+    parser.add_argument("--split", choices=["dev", "holdout", "campus", "markdown", "markdown-nested"], default="dev")
     parser.add_argument("--limit", type=int, choices=range(1, 51), default=3)
     args = parser.parse_args()
     try:

@@ -39,3 +39,28 @@
 PYTHONPATH=backend/src backend/.venv/bin/python tests/evaluate_vectors.py --split markdown
 PYTHONPATH=backend/src backend/.venv/bin/python -m unittest discover -s tests -p test_markdown.py -v
 ```
+
+
+## 第 3 版的入库和嵌套表格
+
+Markdown 上传后用 `job_id` 查看进度。任务成功时，规范化原文、片段、PostgreSQL GIN 关键词索引和 pgvector 向量一起发布，`GET /documents/{id}/index` 可核对向量覆盖和 `ready` 状态。向量构建失败会回滚待发布的版本，可用 `POST /jobs/{job_id}/retry` 重试。原件仍可下载，已有文档仍可检索上一个版本。启动工作进程前需要按 README 准备本地 BGE 模型。
+
+借鉴 WeKnora 在文档处理阶段统一发布索引的做法，向量沿用批量编码和同库复用。分片升级时，如果同库旧版的模型和索引输入摘要相同，也能复用旧向量。测试中，正文和上下文完全相同的一段文字升级后写入了一条向量记录，模型调用为零。[WeKnora 文档处理链路](https://github.com/Tencent/WeKnora/blob/main/website-docs/02-architecture/03-document-pipeline.md) · [pgvector 检索与索引](https://github.com/pgvector/pgvector#querying)
+
+引用块和列表里识别出的管道表格也逐行分片，沿用 Docling 按表格数据行及表头组织片段的做法。源码中的引用符、缩进和转义都保留。长的嵌套围栏代码块保留语言上下文，短的嵌套命令继续与附近说明一起分片。[Docling 表格分片](https://docling-project.github.io/docling/concepts/chunking/#table-chunking-with-repeated-headers)
+
+用同一份机房手册、模型和检索配置对照 `30bd05d` 与第 3 版。4 道有答案题按文件、摘录和覆盖目标行判断命中。2 道负例分别询问不存在的设备编号和实际属于相邻设备的地点。
+
+| 指标 | 第 2 版 | 第 3 版 |
+| --- | ---: | ---: |
+| 关键词及混合检索首条命中，各自 | 4/4 | 4/4 |
+| 向量检索首条命中 | 2/4 | 2/4 |
+| 关键词及混合检索对负例返回空结果，各自 | 1/2 | 2/2 |
+| 两条设备记录的主引用精确到单行 | 0/2 | 2/2 |
+| 上传成功后整库补建写入量 | 4 条 | 0 条 |
+
+原有两份讲义的混合检索首条命中仍为 5/5。机房手册中，纯向量在现有相似度门槛下仍未召回两道设备编号题，两题均由混合检索中的关键词通道命中。该对照只覆盖自编样例。已有 Markdown 可调用 `POST /documents/{id}/parse` 升级，历史引用按原版本读取。
+
+```sh
+PYTHONPATH=backend/src backend/.venv/bin/python tests/evaluate_vectors.py --split markdown-nested
+```

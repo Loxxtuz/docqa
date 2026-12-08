@@ -14,6 +14,7 @@ from docqa.dao.indexes import IndexDAO
 from docqa.dao.jobs import JobDAO
 from docqa.dao.models import Document, KnowledgeBase, ProcessingJob
 from docqa.documents.errors import DocumentError
+from docqa.documents.formats import MEDIA_TYPES
 from docqa.documents.parsers.pdf import PdfParseError
 from docqa.infrastructure.database import engine, sessions
 from docqa.retrieval.embeddings import EmbeddingUnavailable
@@ -50,21 +51,22 @@ def run_one(job_id: UUID | None = None) -> bool:
                     return True
                 index = IndexService(dao, IndexDAO(work, owner))
                 previous = doc.revision
+                build_markdown = doc.media_type == MEDIA_TYPES[".md"]
                 refresh_vectors = False
                 if job.kind != "reindex":
-                    refresh_vectors = bool(previous and index.status(doc.id).vector_chunks)
+                    refresh_vectors = bool(not build_markdown and previous and index.status(doc.id).vector_chunks)
                     progress("parsing", 15)
                     DocumentService(dao, lambda: progress("chunking", 55)).parse_document(doc.id, job.encoding)
                     doc.parse_error = None
                 written = 0
-                if job.kind == "reindex" or (refresh_vectors and doc.revision != previous):
+                if build_markdown or job.kind == "reindex" or (refresh_vectors and doc.revision != previous):
                     progress("indexing", 65)
                     def batch_progress(done: int, total: int):
                         progress("indexing", 65 + 30 * done // max(total, 1))
 
                     result = index.build_document(doc.id, force=job.force, on_batch=batch_progress)
                     written = result.vectors_written
-                # 首次导入随片段生成关键词索引；向量仍可由整库补建或首次向量检索生成。
+                # Markdown 初次导入也在同一事务内生成向量。
                 progress("publishing", 98)
                 jobs.set_status(claimed, status="succeeded", stage="done", progress=100,
                                 revision=doc.revision, vectors_written=written, error=None)

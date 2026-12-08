@@ -35,10 +35,13 @@ class IndexDAO:
     def reusable_vectors(self, base_id: UUID, model_key: str, digests: list[bytes]) -> dict:
         vectors = ChunkEmbedding
         requested = values(column("digest", LargeBinary), name="requested").data([(digest,) for digest in digests])
-        # 同一段模板可能出现很多次，每个摘要只取当前库的一条记录。
-        match = (scoped_chunks(DocumentScope(base_id), self.owner, vectors.embedding)
-                 .join(vectors, vectors.chunk_id == DocumentChunk.id)
-                 .where(vectors.model_key == model_key, vectors.input_digest == requested.c.digest)
+        # 已发布的历史片段也可复用。同库、同模型且索引输入完全一致才复用。
+        match = (select(vectors.embedding).select_from(vectors)
+                 .join(DocumentChunk, DocumentChunk.id == vectors.chunk_id)
+                 .join(Document, Document.id == DocumentChunk.document_id)
+                 .join(KnowledgeBase, KnowledgeBase.id == Document.knowledge_base_id)
+                 .where(KnowledgeBase.id == base_id, KnowledgeBase.owner_id == self.owner,
+                        vectors.model_key == model_key, vectors.input_digest == requested.c.digest)
                  .order_by(vectors.chunk_id).limit(1).correlate(requested).lateral())
         query = select(requested.c.digest, match.c.embedding).select_from(requested.join(match, true()))
         return dict(self.session.execute(query).all())

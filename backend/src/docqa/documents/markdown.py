@@ -11,10 +11,11 @@ from yaml.nodes import MappingNode, ScalarNode
 from docqa.documents.chunking import MAX_TEXT_CHARS, Chunk, ChunkContext
 from docqa.documents.markdown_source import MarkdownSource
 
-MARKDOWN_CHUNK_VERSION = 2
+MARKDOWN_CHUNK_VERSION = 3
 BLOCKS = MarkdownIt("commonmark").enable("table")
 MAX_FRONT_MATTER_CHARS = 16 * 1024
 FRONT_MATTER_END = re.compile(r"^(?:---|\.\.\.)[ \t]*$", re.MULTILINE)
+ROW_KEY = re.compile(r"[ \t]*(?:>[ \t]*)*\|?[ \t]*((?:\\.|[^|\\\n])+)")
 ATX_PREFIX = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 
 
@@ -71,8 +72,8 @@ def table_chunks(source: MarkdownSource, first: int, end: int, context: list[Chu
         row_context = context
         if right - left > MAX_TEXT_CHARS:
             # 长行跨片后仍可引用首列的课程代码；跳过单元格内转义的竖线。
-            match = re.match(r"[ \t]*\|?[ \t]*((?:\\.|[^|\\\n])+)", text[left:min(right, left + 256)])
-            if match and (key := source.label(left + match.start(1), left + match.end(1), "caption")):
+            match = ROW_KEY.match(text, left, min(right, left + 256))
+            if match and (key := source.label(match.start(1), match.end(1), "caption")):
                 row_context = [*context, key]
         yield from source.chunks(left, right, row_context, kind="table")
 
@@ -93,10 +94,20 @@ def split_markdown(text: str) -> Iterator[Chunk]:
                       (t.type == "list_item_open" and t.level == 1))})
     headings = {0: title} if title else {}
     for token in tokens:
-        if token.level or token.type not in ("heading_open", "fence", "code_block", "table_open"):
+        if token.type == "heading_open":
+            # 引用和列表中的标题留在局部正文。
+            if token.level:
+                continue
+        elif token.type == "fence" and token.level and len(token.content) <= MAX_TEXT_CHARS:
+            # 保留简短命令前的说明和章节标题。
+            continue
+        elif token.type not in ("fence", "code_block", "table_open"):
             continue
         start_line, end_line = (first + index for index in token.map)
         left, right = lines[start_line], lines[end_line]
+        # 列表标记和子块可能从同一行开始，确保引用范围不重叠。
+        if left < cursor:
+            continue
         yield from source.chunks(cursor, left, list(headings.values()), prose_breaks=breaks)
         cursor = left
         if token.type == "heading_open":

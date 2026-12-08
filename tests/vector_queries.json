@@ -42,5 +42,13 @@
     ["资料里的测厚仪在哪里领取", "materials-guide.md", 15, "西楼器材室"],
     ["OP-302 领取地点", "optics-guide.md", 14, "光学准备室"],
     ["OP-999 领取地点", null, null, null]
+  ],
+  "markdown-nested": [
+    ["LAB-201 领取地点", "markdown-lab-notes.md", 9, "启明楼 208"],
+    ["LAB-202 名称", "markdown-lab-notes.md", 10, "逻辑分析仪"],
+    ["归档命令 final-report", "markdown-lab-notes.md", 15, "docqa submit"],
+    ["归还器材 周一", "markdown-lab-notes.md", 20, "周一交回值班室"],
+    ["LAB-299 领取地点", null, null, null],
+    ["LAB-201 崇实楼", null, null, null]
   ]
 }

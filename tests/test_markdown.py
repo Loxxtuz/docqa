@@ -6,9 +6,10 @@ from uuid import uuid4
 
 import psycopg
 
-from api_case import A, B, APITestCase
+from api_case import A, B, ROOT, APITestCase
 from docqa.documents import markdown
 from docqa.services.document_chunks import CHUNK_VERSIONS
+from docqa.retrieval.embeddings import EmbeddingUnavailable, local_encoder
 from docqa.documents.chunking import MAX_TEXT_CHARS
 from docqa.documents.markdown import split_markdown
 
@@ -75,6 +76,19 @@ class MarkdownChunkTests(unittest.TestCase):
         self.assertTrue(all(c.sources[0].start_line == 3 for c in chunks[1:]))
         self.assertEqual(chunks[-1].context[-1].text, r"光学\|进阶")
 
+
+    def test_nested_tables_use_separate_rows_and_keep_original_markup(self):
+        text = (ROOT / "tests/fixtures/markdown-lab-notes.md").read_text()
+        rows = [chunk for chunk in self.checked(text) if chunk.kind == "table"]
+        self.assertEqual([chunk.sources[0].start_line for chunk in rows], [7, 9, 10])
+        self.assertEqual([chunk.text for chunk in rows[1:]], [
+            "> | LAB-201 | 便携示波器 | 启明楼 208 |",
+            "> | LAB-202 | 逻辑分析仪 | 崇实楼 105 |",
+        ])
+        self.assertTrue(all("领取地点" in chunk.context[-1].text for chunk in rows))
+        text = "- 实验器材\n\n  | 设备 | 地点 |\n  | --- | --- |\n  | 显微镜 | 启明楼 |"
+        rows = [chunk for chunk in self.checked(text) if chunk.kind == "table"]
+        self.assertEqual(rows[-1].sources[0].start_line, 5)
 
 
 class MarkdownImportTests(APITestCase):
@@ -146,3 +160,44 @@ class MarkdownImportTests(APITestCase):
         self.assertEqual((await self.parse(path))["revision"], 2)
         bad = await self.upload("bad.md", raw, params={"encoding": "us-ascii"})
         self.assertEqual(bad.status_code, 415)
+
+    async def test_upload_publishes_both_indexes_and_retry_preserves_original(self):
+        document = (ROOT / "tests/fixtures/markdown-lab-notes.md").read_bytes()
+        uploaded = await self.client.post(self.files, headers=A, files={"file": ("实验.md", document)})
+        path = uploaded.headers["location"]
+        job_id = uploaded.raise_for_status().json()["job_id"]
+        with patch("docqa.services.indexing.local_encoder", side_effect=EmbeddingUnavailable("测试模型不可用")):
+            failed = await self.finish_job(job_id)
+        self.assertEqual((failed["status"], failed["stage"]), ("failed", "indexing"))
+        self.assertEqual((await self.metadata(uploaded))["revision"], 0)
+        self.assertEqual((await self.client.get(path + "/download", headers=A)).content, document)
+        retry = await self.client.post(f"/jobs/{job_id}/retry", headers=A)
+        retry.raise_for_status()
+        done = await self.finish_job(job_id)
+        index = (await self.client.get(path + "/index", headers=A)).raise_for_status().json()
+        self.assertEqual((done["status"], index["state"]), ("succeeded", "ready"))
+        self.assertGreater(index["keyword_chunks"], 0)
+        self.assertEqual(done["vectors_written"], index["chunk_count"])
+        self.assertEqual(index["vector_chunks"], index["chunk_count"])
+        response = await self.client.post(f"/knowledge-bases/{self.base}/vector-index", headers=A)
+        self.assertEqual(response.raise_for_status().json()["indexed"], 0)
+        hits = (await self.client.post(f"/knowledge-bases/{self.base}/search", headers=A,
+                json={"query": "LAB-201 领取地点", "mode": "hybrid"})).raise_for_status().json()
+        hit = hits[0]
+        self.assertEqual(hit["sources"][0]["start_line"], 9)
+        self.assertEqual(hit["sources"][0]["end_line"], 9)
+        wrong_row = await self.client.post(f"/knowledge-bases/{self.base}/search", headers=A,
+                                           json={"query": "LAB-201 崇实楼", "mode": "hybrid"})
+        self.assertEqual(wrong_row.raise_for_status().json(), [])
+
+    async def test_upgrade_reuses_vectors_from_unchanged_previous_fragments(self):
+        with patch.dict(CHUNK_VERSIONS, {"text/markdown": 2}):
+            uploaded = await self.upload("手册.md", "# 归还器材\n周一交回值班室。".encode())
+        path = uploaded.headers["location"]
+        old = (await self.client.get(path + "/chunks", headers=A)).raise_for_status().json()[0]
+        with patch.object(local_encoder(), "encode", side_effect=AssertionError("未变化的索引输入应复用已有向量")):
+            job = await self.parse(path)
+        self.assertEqual((job["status"], job["revision"], job["vectors_written"]), ("succeeded", 2, 1))
+        active = (await self.client.get(path + "/chunks", headers=A)).raise_for_status().json()[0]
+        self.assertNotEqual(active["id"], old["id"])
+        self.assertEqual((await self.client.get(path + "/citations/" + old["id"], headers=A)).json(), old)
