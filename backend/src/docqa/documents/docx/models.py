@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-DOCX_PARSER_VERSION = 2
+DOCX_PARSER_VERSION = 3
 
 
 class DocxParseError(Exception):
@@ -47,6 +47,7 @@ class DocxImage(BaseModel):
     name: str | None = None
     block_index: int | None = None
     is_external: bool = False
+    ocr_text: str | None = None
 
 
 class DocxNote(BaseModel):
@@ -144,7 +145,11 @@ class ParsedDocx(BaseModel):
 
     @property
     def has_text(self) -> bool:
-        return bool(self.text.strip()) or any(note.text.strip() for note in (*self.footnotes, *self.endnotes))
+        return (
+            bool(self.text.strip())
+            or any(note.text.strip() for note in (*self.footnotes, *self.endnotes))
+            or any(image.ocr_text and image.ocr_text.strip() for image in self.images)
+        )
 
 
 class DocxPreview(BaseModel):

@@ -108,6 +108,20 @@ class DocxPackage:
     def has_part(self, part_path: str) -> bool:
         return self._resolve_member(part_path) is not None
 
+    def read_binary(self, part_path: str, *, max_bytes: int = MAX_XML_PART_BYTES) -> bytes | None:
+        """按安全上限读取归档内的二进制部件（如内嵌图片），超限或不存在返回 None。"""
+        member = self._resolve_member(part_path)
+        if member is None:
+            return None
+        try:
+            with self._zip.open(member) as stream:
+                data = stream.read(max_bytes + 1)
+        except (BadZipFile, RuntimeError, OSError, NotImplementedError):
+            return None
+        if len(data) > max_bytes:
+            return None
+        return data
+
     def read_xml(self, part_path: str, *, required: bool = False) -> ET.Element | None:
         member = self._resolve_member(part_path)
         if member is None:

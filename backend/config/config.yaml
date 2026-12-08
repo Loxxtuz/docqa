@@ -29,3 +29,4 @@ chat:
 
 worker:
   poll_interval_seconds: 1
+  build_vectors_on_upload: true

@@ -19,6 +19,13 @@ from docqa.documents.docx.models import (
     DocxTableBlock,
     ParsedDocx,
 )
+from docqa.documents.docx.ocr import (
+    MAX_IMAGE_BYTES,
+    MAX_OCR_IMAGES,
+    ImageOcrEngine,
+    default_ocr_engine,
+    is_ocr_candidate,
+)
 from docqa.documents.docx.omml import M_NS, render_omml
 from docqa.documents.docx.package import (
     A_NS,
@@ -194,8 +201,16 @@ class _ParagraphExtraction:
 
 
 class _DocxParser:
-    def __init__(self, package: DocxPackage):
+    def __init__(
+        self,
+        package: DocxPackage,
+        *,
+        enable_ocr: bool = True,
+        ocr_engine: ImageOcrEngine | None = None,
+    ):
         self.package = package
+        self.enable_ocr = enable_ocr
+        self._ocr_engine = ocr_engine
         self.warnings: list[str] = []
         self.main_path = package.main_document_path()
         self.main_rels = package.relationships(self.main_path)
@@ -233,6 +248,8 @@ class _DocxParser:
 
         self._body_font_size = self._estimate_body_font_size(body)
         self._walk_container(body, source="body", track_sections=True)
+        if self.enable_ocr and self.all_images:
+            self._run_image_ocr()
 
         return ParsedDocx(
             parser_version=DOCX_PARSER_VERSION,
@@ -684,6 +701,42 @@ class _DocxParser:
             )
         )
 
+    def _run_image_ocr(self) -> None:
+        """对内嵌位图截图去重执行本地 OCR，将识别文字挂载到对应图片对象。"""
+        cache: dict[str, str | None] = {}
+        processed = 0
+        engine: ImageOcrEngine | None = self._ocr_engine
+        limit_warned = False
+
+        for image in self.all_images:
+            if image.is_external or not is_ocr_candidate(image.target, image.media_type):
+                continue
+            key = image.target.lower()
+            if key in cache:
+                image.ocr_text = cache[key]
+                continue
+            if processed >= MAX_OCR_IMAGES:
+                if not limit_warned:
+                    self.warnings.append(f"DOCX 内嵌图片超过单文档 OCR 上限（{MAX_OCR_IMAGES}），已跳过其余图片")
+                    limit_warned = True
+                continue
+            raw = self.package.read_binary(image.target, max_bytes=MAX_IMAGE_BYTES)
+            if not raw:
+                cache[key] = None
+                continue
+            processed += 1
+            if engine is None:
+                engine = default_ocr_engine()
+            try:
+                recognized = _strip_paragraph_text(engine.recognize(raw))
+            except Exception:
+                self.warnings.append(f"图片 {image.target} OCR 识别失败，已跳过")
+                cache[key] = None
+                continue
+            value = recognized or None
+            cache[key] = value
+            image.ocr_text = value
+
     def _load_notes(
         self,
         kind: Literal["footnote", "endnote"],
@@ -784,7 +837,12 @@ class _DocxParser:
         return "\n".join(lines)
 
 
-def parse_docx(content: bytes) -> ParsedDocx:
-    """解析 DOCX 原件字节流，输出按阅读顺序组织的结构化内容。"""
+def parse_docx(
+    content: bytes,
+    *,
+    enable_ocr: bool = True,
+    ocr_engine: ImageOcrEngine | None = None,
+) -> ParsedDocx:
+    """解析 DOCX 原件字节流，输出按阅读顺序组织的结构化内容（含可选内嵌图片 OCR）。"""
     with DocxPackage(content) as package:
-        return _DocxParser(package).parse()
+        return _DocxParser(package, enable_ocr=enable_ocr, ocr_engine=ocr_engine).parse()

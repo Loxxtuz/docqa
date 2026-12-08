@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from docqa.documents.docx.models import (
+    DocxImage,
     DocxNote,
     DocxParagraphBlock,
     DocxTableBlock,
@@ -14,7 +15,7 @@ from docqa.documents.docx.models import (
 )
 from docqa.documents.models import DocxChunkSource
 
-DOCX_CHUNK_VERSION = 1
+DOCX_CHUNK_VERSION = 2
 DEFAULT_MAX_CHARS = 512
 DEFAULT_MAX_CONTEXT_CHARS = 128
 
@@ -29,6 +30,7 @@ class DocxChunkerConfig(BaseModel):
     max_context_chars: int = Field(default=DEFAULT_MAX_CONTEXT_CHARS, ge=16, le=512)
     include_footnotes: bool = True
     include_endnotes: bool = True
+    include_image_ocr: bool = True
     table_rows_per_chunk: int = Field(default=1, ge=1, le=50)
 
 
@@ -207,6 +209,16 @@ class DocxChunker:
     ) -> None:
         text = block.display_text.strip()
         if not text:
+            if self.config.include_image_ocr and block.images:
+                flush_buffer()
+                self._append_image_ocr_chunks(
+                    block.images,
+                    chunks=chunks,
+                    headings=active_headings(),
+                    block_index=block.block_index,
+                    section_index=block.section_index,
+                    paragraph_index=block.paragraph_index,
+                )
             return
 
         para_source = DocxChunkSource(
@@ -266,6 +278,16 @@ class DocxChunker:
                             context=ancestor_contexts,
                         )
                     )
+            if self.config.include_image_ocr and block.images:
+                flush_buffer()
+                self._append_image_ocr_chunks(
+                    block.images,
+                    chunks=chunks,
+                    headings=active_headings(),
+                    block_index=block.block_index,
+                    section_index=block.section_index,
+                    paragraph_index=block.paragraph_index,
+                )
             return
 
         current_headings = active_headings()
@@ -290,6 +312,15 @@ class DocxChunker:
                         context=current_headings,
                     )
                 )
+            if self.config.include_image_ocr and block.images:
+                self._append_image_ocr_chunks(
+                    block.images,
+                    chunks=chunks,
+                    headings=current_headings,
+                    block_index=block.block_index,
+                    section_index=block.section_index,
+                    paragraph_index=block.paragraph_index,
+                )
             return
 
         if buffer.empty():
@@ -297,6 +328,17 @@ class DocxChunker:
             buffer.source_kind = block.source
             buffer.section_index = block.section_index
         buffer.append(text, para_source)
+
+        if self.config.include_image_ocr and block.images:
+            flush_buffer()
+            self._append_image_ocr_chunks(
+                block.images,
+                chunks=chunks,
+                headings=current_headings,
+                block_index=block.block_index,
+                section_index=block.section_index,
+                paragraph_index=block.paragraph_index,
+            )
 
     def _process_table(
         self,
@@ -368,6 +410,15 @@ class DocxChunker:
                 ]
                 body = "\n".join(line for _, line in fallback_lines)
                 chunks.append(DocxChunk(kind="table", text=body[: self.config.max_chars], sources=row_nums, context=list(headings)))
+            if self.config.include_image_ocr and block.images:
+                self._append_image_ocr_chunks(
+                    block.images,
+                    chunks=chunks,
+                    headings=table_context,
+                    block_index=block.block_index,
+                    section_index=block.section_index,
+                    table_index=block.table_index,
+                )
             return
 
         group_size = self.config.table_rows_per_chunk
@@ -420,6 +471,56 @@ class DocxChunker:
             pending_len += extra
 
         flush_rows()
+        if self.config.include_image_ocr and block.images:
+            self._append_image_ocr_chunks(
+                block.images,
+                chunks=chunks,
+                headings=table_context,
+                block_index=block.block_index,
+                section_index=block.section_index,
+                table_index=block.table_index,
+            )
+
+    def _append_image_ocr_chunks(
+        self,
+        images: list[DocxImage],
+        *,
+        chunks: list[DocxChunk],
+        headings: list[DocxChunkContext],
+        block_index: int,
+        section_index: int,
+        paragraph_index: int | None = None,
+        table_index: int | None = None,
+    ) -> None:
+        for image in images:
+            ocr_text = (image.ocr_text or "").strip()
+            if not ocr_text:
+                continue
+            base_source = DocxChunkSource(
+                block_index=block_index,
+                section_index=section_index,
+                paragraph_index=paragraph_index,
+                table_index=table_index,
+                source="image_ocr",
+            )
+            ctx = list(headings)
+            if image.alt_text and image.alt_text.strip() and image.alt_text.strip() not in ocr_text:
+                ctx.append(
+                    DocxChunkContext(
+                        kind="caption",
+                        text=_truncate_label(image.alt_text, self.config.max_context_chars),
+                        source=base_source,
+                    )
+                )
+            for c_start, c_end, seg in _split_long_text(ocr_text, self.config.max_chars):
+                chunks.append(
+                    DocxChunk(
+                        kind="text",
+                        text=seg,
+                        sources=[base_source.model_copy(update={"char_start": c_start, "char_end": c_end})],
+                        context=ctx,
+                    )
+                )
 
     def _append_notes(
         self,

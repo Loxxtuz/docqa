@@ -35,7 +35,7 @@ class DocxChunkSource(BaseModel):
     row_number: int | None = None
     char_start: int | None = None
     char_end: int | None = None
-    source: Literal["body", "sdt", "textbox", "footnote", "endnote"] = "body"
+    source: Literal["body", "sdt", "textbox", "footnote", "endnote", "image_ocr"] = "body"
     note_id: str | None = None
 
 

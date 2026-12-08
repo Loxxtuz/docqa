@@ -8,6 +8,13 @@ from api_case import A, B, APITestCase
 
 
 class ScopedRecallTests(APITestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # 本测试组验证按文档范围查询时的按需向量补建行为。
+        env = patch.dict(os.environ, DOCQA_WORKER_BUILD_VECTORS_ON_UPLOAD="false")
+        env.start()
+        self.addCleanup(env.stop)
+
     async def search(self, query, **options):
         response = await self.client.post(f"/knowledge-bases/{self.base}/search", headers=A,
                                           json={"query": query, **options})

@@ -1,6 +1,7 @@
 """通过索引构建入口验证向量复用的内容、范围和批次边界。"""
 
 import asyncio
+import os
 from threading import Event
 from unittest.mock import patch
 from uuid import UUID
@@ -16,6 +17,13 @@ from docqa.services.indexing import IndexService
 
 
 class EmbeddingReuseTests(APITestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # 本测试组验证显式调用 /vector-index 时的跨文档与批次内向量复用。
+        env = patch.dict(os.environ, DOCQA_WORKER_BUILD_VECTORS_ON_UPLOAD="false")
+        env.start()
+        self.addCleanup(env.stop)
+
     async def prepare(self):
         response = await self.client.post(f"/knowledge-bases/{self.base}/vector-index", headers=A)
         return response.raise_for_status().json()["indexed"]

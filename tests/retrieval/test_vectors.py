@@ -14,6 +14,13 @@ from api_case import A, B, ROOT, APITestCase
 
 
 class VectorAPITests(APITestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # 本测试组专门验证按需/手动补建向量及并发补建路径。
+        env = patch.dict(os.environ, DOCQA_WORKER_BUILD_VECTORS_ON_UPLOAD="false")
+        env.start()
+        self.addCleanup(env.stop)
+
     async def test_lifecycle_and_modes(self):
         data = (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes()
         record = (await self.upload("手册.pdf", data)).json()

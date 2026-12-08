@@ -40,6 +40,7 @@ from docqa.documents.docx.models import (
     DocxTableCell,
     ParsedDocx,
 )
+from docqa.documents.docx.ocr import ImageOcrEngine, RapidOcrImageEngine, default_ocr_engine
 from docqa.documents.docx.parser import parse_docx
 
 __all__ = [
@@ -69,11 +70,14 @@ __all__ = [
     "DocxPreview",
     "DocxTableBlock",
     "DocxTableCell",
+    "ImageOcrEngine",
     "IndexedDocxChunk",
     "ParsedDocx",
+    "RapidOcrImageEngine",
     "TextEncoder",
     "build_docx_index",
     "convert_doc_to_docx",
+    "default_ocr_engine",
     "extract_keyword_terms",
     "extract_numbered_refs",
     "find_soffice",

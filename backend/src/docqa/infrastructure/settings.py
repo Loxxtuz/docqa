@@ -20,6 +20,7 @@ ENV_OVERRIDES = {
     "DOCQA_VECTOR_STRATEGY": ("retrieval", "vector_strategy"),
     "DOCQA_VECTOR_MIN_SIMILARITY": ("retrieval", "vector_min_similarity"),
     "DOCQA_CHAT_MODEL": ("chat", "model"),
+    "DOCQA_WORKER_BUILD_VECTORS_ON_UPLOAD": ("worker", "build_vectors_on_upload"),
 }
 
 
@@ -89,6 +90,7 @@ class ChatSettings(EndpointSettings):
 
 class WorkerSettings(SettingsSection):
     poll_interval_seconds: float = Field(gt=0)
+    build_vectors_on_upload: bool = True
 
 
 class Settings(SettingsSection):

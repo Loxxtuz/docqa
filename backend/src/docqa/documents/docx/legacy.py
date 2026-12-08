@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
 
 from docqa.documents.docx.models import DocxParseError, ParsedDocx
+from docqa.documents.docx.ocr import ImageOcrEngine
 from docqa.documents.docx.package import OLE_MAGIC
 from docqa.documents.docx.parser import parse_docx
 
@@ -88,7 +89,13 @@ def convert_doc_to_docx(content: bytes, *, timeout: int = DEFAULT_CONVERT_TIMEOU
         return payload
 
 
-def parse_word(content: bytes, *, is_legacy_doc: bool = False) -> ParsedDocx:
+def parse_word(
+    content: bytes,
+    *,
+    is_legacy_doc: bool = False,
+    enable_ocr: bool = True,
+    ocr_engine: ImageOcrEngine | None = None,
+) -> ParsedDocx:
     """统一解析 .docx 和旧版 .doc 原件。"""
     docx_bytes = convert_doc_to_docx(content) if is_legacy_doc else content
-    return parse_docx(docx_bytes)
+    return parse_docx(docx_bytes, enable_ocr=enable_ocr, ocr_engine=ocr_engine)

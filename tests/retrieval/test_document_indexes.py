@@ -12,6 +12,13 @@ from docqa.retrieval.embedding import EmbeddingUnavailable, local_encoder
 
 
 class DocumentIndexTests(APITestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # 本测试组专门验证 needs_vectors -> ready 的增量补建与整库补建协作。
+        env = patch.dict(os.environ, DOCQA_WORKER_BUILD_VECTORS_ON_UPLOAD="false")
+        env.start()
+        self.addCleanup(env.stop)
+
     async def build(self, path, *, force=True):
         accepted = await self.client.post(path + "/reindex", headers=A, params={"force": force})
         self.assertEqual(accepted.status_code, 202, accepted.text)

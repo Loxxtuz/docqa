@@ -246,6 +246,116 @@ class DocxPipelineAPITests(APITestCase):
         blocks = (await self.client.get(failed_doc.headers["location"] + "/blocks", headers=A)).raise_for_status().json()
         self.assertEqual(blocks["block_count"], 4)
 
+    async def test_docx_embedded_image_ocr_end_to_end_and_deduplication(self):
+        from io import BytesIO
+        from PIL import Image
+        import pymupdf
+
+        # 直接取出扫描 PDF 样例中的原始内嵌截图 PNG，再构造一张 16x16 小图标用于校验尺寸过滤。
+        with pymupdf.open(ROOT / "tests/fixtures/image-only.pdf") as pdf:
+            screenshot_png = pdf.extract_image(pdf[0].get_images()[0][0])["image"]
+        tiny_buf = BytesIO()
+        Image.new("RGB", (16, 16), (255, 255, 255)).save(tiny_buf, format="PNG")
+        tiny_png = tiny_buf.getvalue()
+
+        doc_rels = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rShot" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/screenshot.png"/>
+  <Relationship Id="rIcon" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/icon.png"/>
+</Relationships>
+"""
+        body = """
+<w:p><w:pPr><w:pStyle w:val="H1"/></w:pPr><w:r><w:t>实验截图附件</w:t></w:r></w:p>
+<w:p>
+  <w:r>
+    <w:drawing>
+      <wp:inline>
+        <wp:docPr id="1" name="截图1" descr="实验记录截图"/>
+        <a:graphic><a:graphicData><a:blip r:embed="rShot"/></a:graphicData></a:graphic>
+      </wp:inline>
+    </w:drawing>
+  </w:r>
+</w:p>
+<w:p>
+  <w:r>
+    <w:drawing>
+      <wp:inline>
+        <wp:docPr id="2" name="重复截图" descr="复用同一张图"/>
+        <a:graphic><a:graphicData><a:blip r:embed="rShot"/></a:graphicData></a:graphic>
+      </wp:inline>
+    </w:drawing>
+  </w:r>
+  <w:r>
+    <w:drawing>
+      <wp:inline>
+        <wp:docPr id="3" name="小图标" descr="装饰点"/>
+        <a:graphic><a:graphicData><a:blip r:embed="rIcon"/></a:graphicData></a:graphic>
+      </wp:inline>
+    </w:drawing>
+  </w:r>
+</w:p>
+"""
+        docx_bytes = build_docx(
+            body,
+            styles_xml=SAMPLE_STYLES,
+            doc_rels_xml=doc_rels,
+            extra_parts={
+                "word/media/screenshot.png": screenshot_png,
+                "word/media/icon.png": tiny_png,
+            },
+        )
+        uploaded = await self.upload("截图说明.docx", docx_bytes)
+        self.assertEqual((await self.metadata(uploaded))["parse_status"], "parsed")
+
+        preview = (await self.client.get(uploaded.headers["location"] + "/blocks", headers=A)).raise_for_status().json()
+        shot_images = [img for img in preview["images"] if img["target"] == "word/media/screenshot.png"]
+        icon_images = [img for img in preview["images"] if img["target"] == "word/media/icon.png"]
+        self.assertEqual(len(shot_images), 2)
+        self.assertIn("Scanned lab notes", shot_images[0]["ocr_text"])
+        self.assertEqual(shot_images[0]["ocr_text"], shot_images[1]["ocr_text"])
+        self.assertIsNone(icon_images[0].get("ocr_text"))
+
+        # 图片 OCR 识别出的文字可直接参与混合检索并定位到源块。
+        hits = (await self.client.post(
+            f"/knowledge-bases/{self.base}/search",
+            headers=A,
+            json={"query": "Scanned lab notes", "mode": "hybrid"},
+        )).raise_for_status().json()
+        self.assertGreaterEqual(len(hits), 1)
+        self.assertEqual(hits[0]["sources"][0]["source"], "image_ocr")
+        self.assertEqual(hits[0]["sources"][0]["block_index"], 2)
+
+    async def test_all_supported_formats_build_vectors_on_upload_by_default(self):
+        samples = [
+            ("手册.pdf", (ROOT / "tests/fixtures/lab-manual.pdf").read_bytes()),
+            ("通知.txt", "实验报告须在周五提交。".encode()),
+            ("指南.md", "# 提交说明\n实验报告交到知行楼。".encode()),
+            ("大纲.docx", sample_campus_docx()),
+        ]
+        for filename, data in samples:
+            with self.subTest(filename=filename):
+                uploaded = await self.upload(filename, data)
+                idx = (await self.client.get(uploaded.headers["location"] + "/index", headers=A)).raise_for_status().json()
+                self.assertEqual(idx["state"], "ready")
+                self.assertGreater(idx["vector_chunks"], 0)
+                self.assertEqual(idx["vector_chunks"], idx["chunk_count"])
+
+    async def test_real_libreoffice_converts_and_indexes_sample_doc(self):
+        from docqa.documents.docx import find_soffice
+
+        if find_soffice() is None:
+            self.skipTest("未安装 LibreOffice，跳过真实旧版 DOC 转换验证")
+        legacy_bytes = (ROOT / "tests/fixtures/sample.doc").read_bytes()
+        uploaded = await self.upload("真实旧版.doc", legacy_bytes)
+        self.assertEqual((await self.metadata(uploaded))["parse_status"], "parsed")
+        hits = (await self.client.post(
+            f"/knowledge-bases/{self.base}/search",
+            headers=A,
+            json={"query": "Synthetic course notes", "mode": "hybrid"},
+        )).raise_for_status().json()
+        self.assertGreaterEqual(len(hits), 1)
+        self.assertIn("Synthetic course notes", hits[0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()
