@@ -5,10 +5,9 @@ import os
 import numpy as np
 import requests
 
+from docqa.infrastructure.settings import get_settings
 from docqa.retrieval.embedding.config import MAAS_DIMENSIONS
 from docqa.retrieval.embedding.local import EmbeddingUnavailable
-
-ENDPOINT = "https://api.modelarts-maas.com/v1/embeddings"
 
 
 class MaaSEncoder:
@@ -18,11 +17,12 @@ class MaaSEncoder:
         key = os.getenv("DOCQA_MAAS_API_KEY", "").strip()
         if not key:
             raise EmbeddingUnavailable("MaaS 向量服务需要配置 DOCQA_MAAS_API_KEY")
+        remote = get_settings().embedding.maas
         try:
             response = requests.post(
-                ENDPOINT, timeout=(5, 45), allow_redirects=False,
+                remote.endpoint, timeout=remote.timeout, allow_redirects=False,
                 headers={"Authorization": f"Bearer {key}"},
-                json={"model": "bge-m3", "input": texts, "encoding_format": "float"},
+                json={"model": remote.model, "input": texts, "encoding_format": "float"},
             )
         except requests.RequestException:
             raise EmbeddingUnavailable("MaaS 向量服务连接失败或响应超时") from None

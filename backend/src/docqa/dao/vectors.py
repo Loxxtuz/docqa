@@ -3,7 +3,8 @@ from sqlalchemy.orm import Session
 
 from docqa.dao.models import DocumentChunk, embedding_table
 from docqa.dao.retrieval_scope import article_heading_match, scoped_chunks
-from docqa.retrieval.policy import AUTO_HNSW_MIN_CHUNKS, RecallPolicy
+from docqa.infrastructure.settings import get_settings
+from docqa.retrieval.policy import RecallPolicy
 from docqa.retrieval.scope import DocumentScope
 
 
@@ -25,7 +26,8 @@ class VectorDAO:
         allow_approximate = not identifiers and scope.document_ids is None
         use_hnsw = policy.strategy == "hnsw" and allow_approximate
         if policy.strategy == "auto" and allow_approximate:
-            probe = eligible.with_only_columns(chunks.id).offset(AUTO_HNSW_MIN_CHUNKS - 1).limit(1)
+            min_chunks = get_settings().retrieval.auto_hnsw_min_chunks
+            probe = eligible.with_only_columns(chunks.id).offset(min_chunks - 1).limit(1)
             use_hnsw = self.session.scalar(select(probe.exists()))
         if use_hnsw:
             self.session.execute(select(func.set_config("hnsw.iterative_scan", "strict_order", True),

@@ -1,6 +1,7 @@
-import os
 from hashlib import file_digest
 from pathlib import Path
+
+from docqa.infrastructure.settings import PROJECT_ROOT, get_settings
 
 REVISION = "75c43b069aac4d136ba6bc1122f995fedcfd2781"
 FILES = (
@@ -10,8 +11,7 @@ FILES = (
 
 
 def model_directory() -> Path:
-    default = Path(__file__).resolve().parents[5] / "data/models/bge-small-zh-v1.5"
-    return Path(os.getenv("DOCQA_EMBEDDING_DIR", default))
+    return PROJECT_ROOT / get_settings().embedding.local_model_dir
 
 
 def matches(path: Path, digest: str) -> bool:

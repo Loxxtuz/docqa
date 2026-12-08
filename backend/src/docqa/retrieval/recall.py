@@ -3,9 +3,10 @@
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal
 
+from docqa.infrastructure.settings import get_settings
 from docqa.retrieval.fusion import fuse
 from docqa.retrieval.keywords import KeywordQuery, alternative_queries
-from docqa.retrieval.policy import MAX_CANDIDATES, candidate_limit
+from docqa.retrieval.policy import candidate_limit
 
 RecallMode = Literal["keyword", "vector", "hybrid"]
 CandidateSource = Callable[[int], Sequence[Mapping]]
@@ -37,16 +38,17 @@ def recall_keywords(query: KeywordQuery, limit: int, search: Callable[[KeywordQu
 def recall(mode: RecallMode, limit: int, *, keyword: CandidateSource, vector: CandidateSource,
            hydrate: Callable[[Sequence[Mapping]], list[dict]]) -> list[dict]:
     if mode == "hybrid":
+        max_candidates = get_settings().retrieval.max_candidates
         budget = candidate_limit(limit)
         lexical, semantic = keyword(budget), vector(budget)
         hits = _distinct_evidence(fuse(lexical, semantic, 2 * budget), limit, hydrate)
-        if len(hits) < limit and budget < MAX_CANDIDATES and max(len(lexical), len(semantic)) == budget:
+        if len(hits) < limit and budget < max_candidates and max(len(lexical), len(semantic)) == budget:
             # 重复段落可能占满首轮窗口，只扩大已取满的通道，再融合一次。
             if len(lexical) == budget:
-                lexical = keyword(MAX_CANDIDATES)
+                lexical = keyword(max_candidates)
             if len(semantic) == budget:
-                semantic = vector(MAX_CANDIDATES)
-            hits = _distinct_evidence(fuse(lexical, semantic, 2 * MAX_CANDIDATES), limit, hydrate)
+                semantic = vector(max_candidates)
+            hits = _distinct_evidence(fuse(lexical, semantic, 2 * max_candidates), limit, hydrate)
         return hits
 
     source = {"keyword": keyword, "vector": vector}[mode]

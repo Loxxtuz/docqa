@@ -1,31 +1,20 @@
 """选择向量模型并提供本地 BGE 编码。"""
 
 from functools import lru_cache
-import os
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 
 import numpy as np
 from tokenizers import Tokenizer
 
-from docqa.retrieval.embedding.config import MAAS_MODEL_KEY, MODEL_KEY
+from docqa.infrastructure.settings import get_settings
 from docqa.retrieval.embedding.model_files import FILES, matches, model_directory
 
 QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
-BATCH_SIZE = 16
 
 
 class EmbeddingUnavailable(Exception):
     pass
-
-
-def active_model_key() -> str:
-    provider = os.getenv("DOCQA_EMBEDDING_PROVIDER", "local").strip().lower()
-    if provider == "local":
-        return MODEL_KEY
-    if provider == "maas":
-        return MAAS_MODEL_KEY
-    raise EmbeddingUnavailable("DOCQA_EMBEDDING_PROVIDER 只支持 local 或 maas")
 
 
 class LocalEncoder:
@@ -54,8 +43,9 @@ class LocalEncoder:
             first = self.tokenizer.encode(text)
             windows.extend((i, window) for window in (first, *first.overflowing))
         pooled = np.zeros((len(texts), 512), dtype=np.float32)
-        for start in range(0, len(windows), BATCH_SIZE):
-            batch = windows[start:start + BATCH_SIZE]
+        batch_size = get_settings().embedding.batch_size
+        for start in range(0, len(windows), batch_size):
+            batch = windows[start:start + batch_size]
             width = max(len(w.ids) for _, w in batch)
             ids = np.zeros((len(batch), width), dtype=np.int64)
             mask = np.zeros_like(ids)

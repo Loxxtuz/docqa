@@ -9,7 +9,8 @@ from pydantic import BaseModel
 from docqa.dao.documents import DocumentDAO
 from docqa.dao.indexes import IndexDAO
 from docqa.documents.errors import IndexNotReady, ResourceNotFound, UnsupportedFormat
-from docqa.retrieval.embedding import BATCH_SIZE, MAAS_MODEL_KEY, MaaSEncoder, active_model_key, local_encoder
+from docqa.infrastructure.settings import get_settings
+from docqa.retrieval.embedding import MaaSEncoder, active_model_key, is_maas_model, local_encoder
 from docqa.retrieval.index_inputs import IndexInput
 from docqa.retrieval.scope import DocumentScope
 from docqa.services.document_chunks import CHUNK_VERSIONS, ensure_chunks
@@ -91,7 +92,8 @@ class IndexService:
     def _write_missing(self, scope: DocumentScope, *,
                        reuse: bool = True, on_batch: Callable[[int, int], None] | None = None, total: int = 0) -> int:
         written = 0
-        for batch in self.indexes.pending_batches(scope, self.model_key, BATCH_SIZE):
+        batch_size = get_settings().embedding.batch_size
+        for batch in self.indexes.pending_batches(scope, self.model_key, batch_size):
             inputs = [IndexInput.from_chunk(row.id, row.text, row.context) for row in batch]
             self._store_batch(scope.base_id, inputs, reuse)
             written += len(batch)
@@ -104,7 +106,7 @@ class IndexService:
         vectors = self.indexes.reusable_vectors(base_id, self.model_key, list(unique)) if reuse else {}
         missing = [digest for digest in unique if digest not in vectors]
         if missing:
-            encoder = MaaSEncoder() if self.model_key == MAAS_MODEL_KEY else local_encoder()
+            encoder = MaaSEncoder() if is_maas_model(self.model_key) else local_encoder()
             encoded = encoder.encode([unique[digest] for digest in missing])
             vectors.update(zip(missing, encoded, strict=True))
         self.indexes.store(self.model_key, [{"chunk_id": item.chunk_id, "model_key": self.model_key, "input_digest": item.digest,

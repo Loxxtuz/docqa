@@ -6,7 +6,7 @@ from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Text, Un
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from docqa.retrieval.embedding import MAAS_DIMENSIONS, MAAS_MODEL_KEY
+from docqa.retrieval.embedding import MAAS_DIMENSIONS, is_maas_model
 
 
 class Base(DeclarativeBase):
@@ -112,7 +112,7 @@ class MaaSChunkEmbedding(Base):
 
 
 def embedding_table(model_key: str):
-    return MaaSChunkEmbedding if model_key == MAAS_MODEL_KEY else ChunkEmbedding
+    return MaaSChunkEmbedding if is_maas_model(model_key) else ChunkEmbedding
 
 
 class ProcessingJob(Base):

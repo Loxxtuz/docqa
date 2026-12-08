@@ -5,12 +5,12 @@ from unittest.mock import Mock, patch
 import psycopg
 
 from api_case import A, APITestCase
+from docqa.infrastructure.settings import get_settings
 from docqa.retrieval.embedding import (
-    ENDPOINT,
     MAAS_DIMENSIONS,
-    MAAS_MODEL_KEY,
     EmbeddingUnavailable,
     MaaSEncoder,
+    active_model_key,
 )
 
 
@@ -32,7 +32,7 @@ class MaaSEncoderTests(unittest.TestCase):
             vectors = MaaSEncoder().encode(["甲", "乙"])
             self.assertEqual(vectors.shape, (2, MAAS_DIMENSIONS))
             self.assertEqual(vectors[:, 0].tolist(), [1.0, 2.0])
-            self.assertEqual(post.call_args.args, (ENDPOINT,))
+            self.assertEqual(post.call_args.args, (get_settings().embedding.maas.endpoint,))
             self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer test-only")
             self.assertEqual(post.call_args.kwargs["json"]["model"], "bge-m3")
             response.json.return_value["data"][0]["embedding"] = [1]
@@ -67,7 +67,7 @@ class MaaSIndexTests(APITestCase):
             hits = query.raise_for_status().json()
             self.assertEqual(hits[0]["document_id"], upload.json()["id"])
             status = (await self.client.get(path + "/index", headers=A)).raise_for_status().json()
-            self.assertEqual((status["state"], status["model_key"]), ("ready", MAAS_MODEL_KEY))
+            self.assertEqual((status["state"], status["model_key"]), ("ready", active_model_key()))
             self.assertEqual(remote.call_args.kwargs["json"]["input"], ["启明楼"])
 
         with psycopg.connect() as db:

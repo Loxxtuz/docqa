@@ -1,6 +1,7 @@
 """从公开接口验证单文档索引的范围、重试和事务可见性。"""
 
 import asyncio
+import os
 from threading import Event
 from unittest.mock import patch
 
@@ -140,7 +141,7 @@ class DocumentIndexTests(APITestCase):
                 raise EmbeddingUnavailable("测试第二批写入失败")
             return encode(texts)
 
-        with patch("docqa.services.indexing.BATCH_SIZE", 1), patch.object(encoder, "encode", side_effect=fail_second_batch):
+        with patch.dict(os.environ, DOCQA_EMBEDDING_BATCH_SIZE="1"), patch.object(encoder, "encode", side_effect=fail_second_batch):
             accepted = await self.client.post(path + "/reindex", headers=A)
             job_id = accepted.raise_for_status().json()["id"]
             build = asyncio.create_task(self.finish_job(job_id))

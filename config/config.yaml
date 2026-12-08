@@ -1,0 +1,31 @@
+# 应用默认配置。API Key、数据库凭据和用户令牌通过本地环境或凭据文件提供。
+auth:
+  token_file: data/auth-tokens.json
+
+embedding:
+  provider: local
+  batch_size: 16
+  local_model_dir: data/models/bge-small-zh-v1.5
+  maas:
+    endpoint: https://api.modelarts-maas.com/v1/embeddings
+    model: bge-m3
+    connect_timeout_seconds: 5
+    read_timeout_seconds: 45
+
+retrieval:
+  vector_strategy: exact
+  vector_min_similarity: 0.48
+  auto_hnsw_min_chunks: 2048
+  min_candidates: 12
+  max_candidates: 100
+  candidate_multiplier: 3
+
+chat:
+  endpoint: http://127.0.0.1:11434/api/chat
+  model: qwen3:4b
+  connect_timeout_seconds: 3
+  read_timeout_seconds: 120
+  context_tokens: 4096
+
+worker:
+  poll_interval_seconds: 1

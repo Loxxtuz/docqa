@@ -5,8 +5,9 @@ import itertools
 import json
 import re
 
+from docqa.infrastructure.settings import get_settings
+
 MAX_EXCERPTS = 48
-MODEL_CONTEXT = 4096
 
 
 @dataclass
@@ -80,7 +81,7 @@ def collect_evidence(hits, question: str) -> list[Excerpt]:
             chunks.setdefault(neighbor["chunk_id"], neighbor)
     evidence = []
     # 用序列化后的字节数保守估算输入，并为系统指令、聊天模板和输出预留空间。
-    remaining = MODEL_CONTEXT - 800 - len(json.dumps(question, ensure_ascii=False).encode())
+    remaining = get_settings().chat.context_tokens - 800 - len(json.dumps(question, ensure_ascii=False).encode())
     # 分轮从各片段取原句，给后续命中和同条例外保留空间。
     for group in itertools.zip_longest(*(_excerpts(chunk) for chunk in chunks.values())):
         for item in group:

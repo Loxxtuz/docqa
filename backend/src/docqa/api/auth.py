@@ -5,11 +5,11 @@ from contextvars import ContextVar
 from functools import wraps
 from hashlib import sha256
 import json
-import os
-from pathlib import Path
 
 from fastapi import HTTPException, Request, Response
 from fastapi.routing import APIRoute
+
+from docqa.infrastructure.settings import PROJECT_ROOT, get_settings
 from fastapi.security import HTTPBearer
 
 bearer = HTTPBearer(scheme_name="LocalBearer", description="本地开发用户令牌", auto_error=False)
@@ -18,8 +18,7 @@ Handler = Callable[[Request], Awaitable[Response]]
 
 
 def load_users() -> dict[bytes, str]:
-    default = Path(__file__).resolve().parents[4] / "data" / "auth-tokens.json"
-    path = Path(os.environ.get("DOCQA_TOKEN_FILE", default))
+    path = PROJECT_ROOT / get_settings().auth.token_file
     try:
         credentials = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:

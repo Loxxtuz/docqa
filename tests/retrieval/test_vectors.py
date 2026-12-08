@@ -72,7 +72,7 @@ class VectorAPITests(APITestCase):
         path = f"/knowledge-bases/{self.base}/vector-index"
         model = local_encoder()
         original = model.encode
-        with patch("docqa.services.indexing.BATCH_SIZE", 1):
+        with patch.dict(os.environ, DOCQA_EMBEDDING_BATCH_SIZE="1"):
             with patch.object(model, "encode", side_effect=[original(["实验"]), EmbeddingUnavailable("测试推理失败")]):
                 self.assertEqual((await self.client.post(path, headers=A)).status_code, 503)
         with psycopg.connect() as db:

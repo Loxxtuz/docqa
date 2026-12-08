@@ -1,9 +1,9 @@
 """候选预算和本地评测使用的余弦门槛。"""
 
 from dataclasses import dataclass
-import math
-import os
 import re
+
+from docqa.infrastructure.settings import get_settings
 
 
 @dataclass(frozen=True)
@@ -13,21 +13,13 @@ class RecallPolicy:
 
     @classmethod
     def from_env(cls):
-        similarity = float(os.getenv("DOCQA_VECTOR_MIN_SIMILARITY", "0.48"))
-        strategy = os.getenv("DOCQA_VECTOR_STRATEGY", "exact")
-        if not math.isfinite(similarity) or not -1 <= similarity <= 1:
-            raise ValueError("DOCQA_VECTOR_MIN_SIMILARITY 必须在 -1 至 1 之间")
-        if strategy not in {"exact", "auto", "hnsw"}:
-            raise ValueError("DOCQA_VECTOR_STRATEGY 只支持 exact、auto 或 hnsw")
-        return cls(similarity, strategy)
-
-
-AUTO_HNSW_MIN_CHUNKS = 2048
-MAX_CANDIDATES = 100
+        retrieval = get_settings().retrieval
+        return cls(retrieval.vector_min_similarity, retrieval.vector_strategy)
 
 
 def candidate_limit(limit: int) -> int:
-    return min(MAX_CANDIDATES, max(12, 3 * limit))
+    retrieval = get_settings().retrieval
+    return min(retrieval.max_candidates, max(retrieval.min_candidates, retrieval.candidate_multiplier * limit))
 
 
 def semantic_query(text: str) -> str:

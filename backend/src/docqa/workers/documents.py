@@ -1,7 +1,6 @@
 """从 PostgreSQL 领取任务，提交解析结果和索引版本。"""
 
 import logging
-from pathlib import Path
 from time import sleep
 from uuid import UUID
 
@@ -17,6 +16,7 @@ from docqa.documents.errors import DocumentError
 from docqa.documents.formats import MEDIA_TYPES
 from docqa.documents.pdf import PdfParseError
 from docqa.infrastructure.database import engine, sessions
+from docqa.infrastructure.settings import PROJECT_ROOT, get_settings
 from docqa.retrieval.embedding import EmbeddingUnavailable
 from docqa.services.documents import DocumentService
 from docqa.services.indexing import IndexService
@@ -88,7 +88,8 @@ def run_one(job_id: UUID | None = None) -> bool:
 
 
 def main():
-    load_dotenv(Path(".env"))
+    load_dotenv(PROJECT_ROOT / ".env")
+    interval = get_settings().worker.poll_interval_seconds
     logging.basicConfig(level=logging.INFO)
     try:
         while True:
@@ -97,7 +98,7 @@ def main():
                     continue
             except SQLAlchemyError:
                 log.exception("数据库暂不可用，稍后重新领取任务")
-            sleep(1)
+            sleep(interval)
     except KeyboardInterrupt:
         pass
     finally:
