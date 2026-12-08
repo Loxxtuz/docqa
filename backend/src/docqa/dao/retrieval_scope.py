@@ -1,6 +1,6 @@
 """关键词、向量和原文查询共用的知识库归属与编号条件。"""
 
-from sqlalchemy import Text, func, select
+from sqlalchemy import Text, func, literal_column, select
 from sqlalchemy.dialects.postgresql import ARRAY
 
 from docqa.dao.models import Document, DocumentChunk, KnowledgeBase
@@ -10,6 +10,20 @@ from docqa.retrieval.scope import DocumentScope
 
 def keywords(text: str):
     return func.docqa_keyword_terms(text, False, type_=ARRAY(Text))
+
+
+def article_heading_match(identifiers: tuple[str, ...]):
+    """标题开头的条号表示该片段的归属，正文中的转引仍可参与召回。"""
+    articles = [form for value in identifiers if value.startswith("第") and value.endswith("条")
+                for form in reference_spellings(value)]
+    if not articles:
+        return None
+    headings = func.jsonb_array_elements(DocumentChunk.context).table_valued("value").alias("headings")
+    label = func.jsonb_extract_path_text(headings.c.value, "text")
+    label = func.translate(func.normalize(label, literal_column("NFKC")), "條兩两萬", "条二二万")
+    label = func.regexp_replace(label, "[[:space:]]+", "", "g")
+    return (select(1).select_from(headings).where(func.jsonb_extract_path_text(headings.c.value, "kind") == "heading",
+            label.op("~")("^(" + "|".join(articles) + ")")).correlate(DocumentChunk).exists())
 
 
 def scoped_chunks(scope: DocumentScope, owner: str, *columns, identifiers: tuple[str, ...] = ()):

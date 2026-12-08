@@ -2,7 +2,7 @@ from sqlalchemy import any_, case, func, literal, literal_column, select
 from sqlalchemy.orm import Session
 
 from docqa.dao.models import Document, DocumentChunk
-from docqa.dao.retrieval_scope import scoped_chunks, keywords
+from docqa.dao.retrieval_scope import article_heading_match, scoped_chunks, keywords
 from docqa.retrieval.keywords import MINIMUM_COVERAGE, KeywordQuery
 from docqa.retrieval.scope import DocumentScope
 
@@ -33,6 +33,10 @@ class SearchDAO:
             ranked = eligible.with_only_columns(chunks.id, score.label("score"))
         # 先取前几名，再读取 JSON 来源和正文。相同分数按稳定的文档和片段编号排列。
         hint = (chunks.keyword_terms.overlap(keywords(query.hints)) if query.hints else literal(False)).label("hint")
+        definition = article_heading_match(query.identifiers)
+        if definition is not None:
+            score = ranked.selected_columns.score + case((definition, 2), else_=0)
+            ranked = ranked.with_only_columns(chunks.id, score.label("score"))
         top = (ranked.add_columns(hint, chunks.document_id, chunks.chunk_number)
                .order_by(ranked.selected_columns.score.desc(), hint.desc(), chunks.document_id, chunks.chunk_number)
                .limit(limit).subquery())

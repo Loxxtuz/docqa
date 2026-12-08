@@ -2,7 +2,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from docqa.dao.models import ChunkEmbedding, DocumentChunk
-from docqa.dao.retrieval_scope import scoped_chunks
+from docqa.dao.retrieval_scope import article_heading_match, scoped_chunks
 from docqa.retrieval.policy import AUTO_HNSW_MIN_CHUNKS, RecallPolicy
 from docqa.retrieval.scope import DocumentScope
 
@@ -31,9 +31,13 @@ class VectorDAO:
                                         func.set_config("hnsw.ef_search", str(max(64, limit)), True)))
             # 裸距离升序加 LIMIT 允许使用余弦 HNSW，库与模型过滤仍在同一条查询中。
             rows = self.session.execute(eligible.order_by(distance).limit(limit)).all()
-        if len(rows) < limit:
+        definition = article_heading_match(identifiers)
+        if definition is not None:
+            eligible = eligible.where(1 - distance >= policy.similarity)
+            rows = self.session.execute(eligible.order_by(definition.desc(), distance + 0.0, chunks.id).limit(limit)).all()
+        elif len(rows) < limit:
             # 距离加零使 PostgreSQL 在本库合格片段内精确排序，也用于近似查询返回不足时补齐。
             rows = self.session.execute(eligible.order_by(distance + 0.0, chunks.id).limit(limit)).all()
-        ordered = sorted(rows, key=lambda row: (row.distance, row.chunk_id))
+        ordered = sorted(rows, key=lambda row: (row.distance, row.chunk_id)) if use_hnsw else rows
         return [{"chunk_id": row.chunk_id, "score": 1 - row.distance, "rank": i}
                 for i, row in enumerate(ordered, 1) if 1 - row.distance >= policy.similarity]
