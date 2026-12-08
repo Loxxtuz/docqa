@@ -26,7 +26,7 @@ class SearchService:
             raise ResourceNotFound("知识库不存在")
 
     def search(self, base_id: UUID, query: str, limit: int, mode: RecallMode = "keyword",
-               *, document_ids: tuple[UUID, ...] | None = None):
+               *, document_ids: tuple[UUID, ...] | None = None, include_neighbors: bool = False):
         scope = DocumentScope(base_id, document_ids)
         analyzed = analyze_query(query)
         if not analyzed.identifiers and not any(char.isalnum() for char in analyzed.text):
@@ -52,5 +52,8 @@ class SearchService:
             return self.vectors.nearest(scope, query_vector(), MODEL_KEY, budget, analyzed.identifiers,
                                         RecallPolicy.from_env())
 
-        return recall(mode, limit, keyword=keyword_candidates, vector=vector_candidates,
+        hits = recall(mode, limit, keyword=keyword_candidates, vector=vector_candidates,
                       hydrate=partial(self.index.hydrate, scope))
+        if include_neighbors:
+            self.index.attach_neighbors(scope, hits)
+        return hits

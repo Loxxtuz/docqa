@@ -1,4 +1,4 @@
-from sqlalchemy import any_, case, func, literal, literal_column, select
+from sqlalchemy import any_, case, func, literal, literal_column, select, tuple_
 from sqlalchemy.orm import Session
 
 from docqa.dao.models import Document, DocumentChunk
@@ -75,3 +75,27 @@ class SearchDAO:
         scores = (select(matches.c.id, (func.sum(1.0 / func.sqrt(matches.c.frequency)) / count).label("coverage_score"))
                   .group_by(matches.c.id).having(func.count() >= func.ceil(count * MINIMUM_COVERAGE)).subquery())
         return select(chunks.id, scores.c.coverage_score.label("score")).join(scores, scores.c.id == chunks.id)
+
+    def attach_neighbors(self, scope: DocumentScope, hits: list[dict]) -> None:
+        chunks = DocumentChunk
+        requested = set()
+        for hit in hits:
+            hit["neighbors"] = []
+            if hit["kind"] == "text" and hit["context"] and any("start_line" in s for s in hit["sources"]):
+                for delta in (-1, 1):
+                    requested.add((hit["document_id"], hit["chunk_number"] + delta))
+        if not requested:
+            return
+        statement = scoped_chunks(scope, self.owner, chunks.id.label("chunk_id"), chunks.document_id, Document.filename,
+                                  chunks.revision, chunks.chunk_number, chunks.kind, chunks.text, chunks.sources, chunks.context)
+        statement = statement.where(Document.media_type == "text/plain", chunks.kind == "text",
+                                    tuple_(chunks.document_id, chunks.chunk_number).in_(requested))
+        nearby = {(row.document_id, row.chunk_number): dict(row) for row in self.session.execute(statement).mappings()}
+        for hit in hits:
+            if hit["kind"] != "text" or not hit["context"]:
+                continue
+            for delta in (-1, 1):
+                neighbor = nearby.get((hit["document_id"], hit["chunk_number"] + delta))
+                # 标题来源也须相同，以区分文中两处同名的条款或问答。
+                if neighbor and hit["revision"] == neighbor["revision"] and hit["context"] == neighbor["context"]:
+                    hit["neighbors"].append(neighbor.copy())
